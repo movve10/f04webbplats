@@ -615,8 +615,12 @@
       client.once('connect', () => { clearTimeout(timer); resolve(client); });
     });
   }
+  // Värden är ansluten till alla servrar samtidigt, så gästen hittar rummet oavsett vilken
+  // server som funkar på gästens nät. En gäst använder bara en server.
   function publish(topic, msg) {
-    if (net && net.client) net.client.publish(topic, JSON.stringify(msg), { qos: 1 });
+    if (!net) return;
+    const payload = JSON.stringify(msg);
+    for (const c of net.clients) c.publish(topic, payload, { qos: 1 });
   }
   function listen(client, handler) {
     client.on('message', (topic, payload) => {
@@ -636,15 +640,13 @@
     clearTimeout(n.roundTimer);
     clearTimeout(n.joinTimer);
     clearInterval(n.pinger);
-    if (n.client) {
-      // Säg hejdå så att de andra inte behöver vänta på en timeout
-      if (n.client.connected && n.myId) {
-        if (n.role === 'host') publish(n.t.all, { t: 'bye' });
-        else publish(n.t.host, { t: 'leave', id: n.myId });
-      }
-      const c = n.client;
-      setTimeout(() => c.end(true), 300);
+    // Säg hejdå så att de andra inte behöver vänta på en timeout
+    if (n.myId) {
+      if (n.role === 'host') publish(n.t.all, { t: 'bye' });
+      else publish(n.t.host, { t: 'leave', id: n.myId });
     }
+    const clients = n.clients;
+    setTimeout(() => clients.forEach((c) => c.end(true)), 300);
     net = null;
   }
 
@@ -762,7 +764,7 @@
     netCleanup();
     const code = randCode();
     const self = {
-      role: 'host', code, t: topics(code), myId: 'host', phase: 'lobby', client: null, state: null,
+      role: 'host', code, t: topics(code), myId: 'host', phase: 'lobby', clients: [], state: null,
       settings: { set: settings.set, rounds: store.get('onlineRounds', 10), time: store.get('onlineTime', 15) },
       all: [{ id: 'host', name, color: COLORS[0], total: 0, km: 0, guesses: 0, connected: true }],
     };
@@ -772,23 +774,28 @@
     $('host-go').disabled = true;
     $('host-go').textContent = 'Skapar…';
 
-    let client = null;
-    for (const url of BROKERS) {
-      try { client = await connectBroker(url, 'sk-host-' + randId()); break; } catch { /* prova nästa */ }
-      if (net !== self) return;
-    }
-    if (net !== self) { if (client) client.end(true); return; }
-    if (!client) {
+    let failed = 0;
+    const ready = new Promise((resolve) => {
+      for (const url of BROKERS) {
+        connectBroker(url, 'sk-host-' + randId()).then((client) => {
+          if (net !== self) { client.end(true); return; }
+          self.clients.push(client);
+          client.subscribe(self.t.host, { qos: 1 });
+          listen(client, (topic, msg) => { if (net === self && topic === self.t.host) hostOnMsg(msg); });
+          client.on('connect', () => { if (net === self) client.subscribe(self.t.host, { qos: 1 }); });
+          resolve(true);
+        }, () => { if (++failed === BROKERS.length) resolve(false); });
+      }
+    });
+    const ok = await ready;
+    if (net !== self) return;
+    if (!ok) {
       resetButton();
       $('host-error').textContent = 'Kunde inte nå spelservern. Kolla internet och försök igen.';
       $('host-error').classList.remove('hidden');
       net = null;
       return;
     }
-    self.client = client;
-    client.subscribe(self.t.host, { qos: 1 });
-    listen(client, (topic, msg) => { if (net === self && topic === self.t.host) hostOnMsg(msg); });
-    client.on('connect', () => { if (net === self) client.subscribe(self.t.host, { qos: 1 }); });
     self.pinger = setInterval(() => {
       if (net !== self) return;
       publish(self.t.all, { t: 'ping' });
@@ -950,7 +957,7 @@
   async function joinRoom(code, name) {
     netCleanup();
     const id = randId();
-    const self = { role: 'guest', code, name, t: topics(code), myId: null, client: null, players: [], lastHost: Date.now() };
+    const self = { role: 'guest', code, name, t: topics(code), myId: null, clients: [], players: [], lastHost: Date.now() };
     net = self;
     const fail = (text) => {
       if (net !== self) return;
@@ -967,53 +974,68 @@
     $('join-go').disabled = true;
     $('join-go').textContent = 'Ansluter…';
 
-    // Värden kan sitta på vilken av servrarna som helst – prova dem i tur och ordning.
-    let reachedAny = false;
-    for (const url of BROKERS) {
-      let client;
-      try { client = await connectBroker(url, 'sk-' + id); } catch { if (net !== self) return; continue; }
-      if (net !== self) { client.end(true); return; }
-      reachedAny = true;
-      const answer = await new Promise((resolve) => {
-        const timer = setTimeout(() => resolve(null), 5000);
-        listen(client, (topic, msg) => {
-          if (topic === self.t.guest(id) && (msg.t === 'welcome' || msg.t === 'reject')) { clearTimeout(timer); resolve(msg); }
-        });
-        client.subscribe([self.t.guest(id), self.t.all], { qos: 1 }, () => {
-          client.publish(self.t.host, JSON.stringify({ t: 'join', id, name }), { qos: 1 });
-        });
-      });
-      if (net !== self) { client.end(true); return; }
-      if (!answer) { client.end(true); continue; }
-      if (answer.t === 'reject') { client.end(true); return fail(answer.reason); }
-      // Insläppt!
-      self.client = client;
-      self.myId = id;
-      self.lastHost = Date.now();
-      $('join-go').disabled = false;
-      $('join-go').textContent = 'Gå med';
-      client.removeAllListeners('message');
-      listen(client, (topic, msg) => { if (net === self) guestOnMsg(msg); });
-      client.on('connect', () => {
-        // Återansluten efter t.ex. låst skärm – säg till värden att vi är tillbaka
-        if (net !== self) return;
-        self.lastHost = Date.now();
-        client.subscribe([self.t.guest(id), self.t.all], { qos: 1 });
-        publish(self.t.host, { t: 'join', id, name });
-      });
-      self.pinger = setInterval(() => {
-        if (net !== self || !client.connected) return;
-        publish(self.t.host, { t: 'ping', id });
-        if (Date.now() - self.lastHost > HOST_TIMEOUT_MS) {
-          netCleanup();
-          toast('Tappade kontakten med värden.', 4000);
-          goHome();
-        }
-      }, PING_MS);
-      applyState(answer.state);
-      return;
+    // Prova alla servrar samtidigt; den första där värden svarar används.
+    let reached = 0, settled = 0, finished = false;
+    const pending = [];
+    const result = await new Promise((resolve) => {
+      const done = (r) => { finished = true; clearTimeout(timer); resolve(r); };
+      let timer = setTimeout(() => done(null), 14000);
+      // När alla servrar har svarat räcker det att vänta lite till på värden
+      const allSettled = () => {
+        if (++settled < BROKERS.length || finished) return;
+        if (reached === 0) return done(null);
+        clearTimeout(timer);
+        timer = setTimeout(() => done(null), 5000);
+      };
+      for (const url of BROKERS) {
+        connectBroker(url, 'sk-' + id + '-' + randId()).then((client) => {
+          if (finished || net !== self) { client.end(true); allSettled(); return; }
+          pending.push(client);
+          reached++;
+          listen(client, (topic, msg) => {
+            if (topic === self.t.guest(id) && (msg.t === 'welcome' || msg.t === 'reject')) done({ client, answer: msg });
+          });
+          client.subscribe([self.t.guest(id), self.t.all], { qos: 1 }, () => {
+            client.publish(self.t.host, JSON.stringify({ t: 'join', id, name }), { qos: 1 });
+          });
+          allSettled();
+        }, allSettled);
+      }
+    });
+    for (const c of pending) if (!result || c !== result.client) c.end(true);
+    if (net !== self) { if (result) result.client.end(true); return; }
+    if (!result) {
+      return fail(reached
+        ? `Hittade inget rum med koden ${code}. Kolla att koden stämmer och att värden har rummet öppet.`
+        : 'Kunde inte nå spelservern. Kolla internet (testa att byta mellan wifi och mobildata) och försök igen.');
     }
-    fail(reachedAny ? `Hittade inget rum med koden ${code}. Kolla att koden stämmer och att värden har rummet öppet.` : 'Kunde inte nå spelservern. Kolla internet och försök igen.');
+    const { client, answer } = result;
+    if (answer.t === 'reject') { client.end(true); return fail(answer.reason); }
+    // Insläppt!
+    self.clients = [client];
+    self.myId = id;
+    self.lastHost = Date.now();
+    $('join-go').disabled = false;
+    $('join-go').textContent = 'Gå med';
+    client.removeAllListeners('message');
+    listen(client, (topic, msg) => { if (net === self) guestOnMsg(msg); });
+    client.on('connect', () => {
+      // Återansluten efter t.ex. låst skärm – säg till värden att vi är tillbaka
+      if (net !== self) return;
+      self.lastHost = Date.now();
+      client.subscribe([self.t.guest(id), self.t.all], { qos: 1 });
+      publish(self.t.host, { t: 'join', id, name });
+    });
+    self.pinger = setInterval(() => {
+      if (net !== self || !client.connected) return;
+      publish(self.t.host, { t: 'ping', id });
+      if (Date.now() - self.lastHost > HOST_TIMEOUT_MS) {
+        netCleanup();
+        toast('Tappade kontakten med värden.', 4000);
+        goHome();
+      }
+    }, PING_MS);
+    applyState(answer.state);
   }
 
   function applyState(st) {

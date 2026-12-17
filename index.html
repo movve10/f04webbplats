@@ -7,8 +7,8 @@
   <meta name="description" content="Öva på skånska orter och tävla mot kompisar – vem har bäst koll på Skåne?">
   <meta name="theme-color" content="#c8102e">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Crect width='10' height='10' fill='%23c8102e'/%3E%3Crect x='3' width='1.6' height='10' fill='%23ffcd00'/%3E%3Crect y='4.2' width='10' height='1.6' fill='%23ffcd00'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="vendor/leaflet.css">
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="vendor/leaflet.css?v=4">
+  <link rel="stylesheet" href="style.css?v=4">
 </head>
 <body>
   <div id="map"></div>
@@ -83,6 +83,7 @@
         <button class="btn ghost wide" id="go-local">Spela på samma enhet (turas om)</button>
 
         <label class="check"><input type="checkbox" id="opt-tiles"> Visa bakgrundskarta med vägar (lättare)</label>
+        <div class="version">Version 4</div>
       </div>
     </section>
 
@@ -210,9 +211,9 @@
 
   <div id="toast" class="hidden"></div>
 
-  <script src="vendor/leaflet.js"></script>
-  <script src="vendor/mqtt.min.js"></script>
-  <script src="data.js"></script>
-  <script src="app.js"></script>
+  <script src="vendor/leaflet.js?v=4"></script>
+  <script src="vendor/mqtt.min.js?v=4"></script>
+  <script src="data.js?v=4"></script>
+  <script src="app.js?v=4"></script>
 </body>
 </html>
