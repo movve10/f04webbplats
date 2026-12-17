@@ -3,7 +3,7 @@
 - `leaflet.js`, `leaflet.css` – [Leaflet](https://leafletjs.com) 1.9.4, BSD 2-Clause, © Vladimir Agafonkin, © CloudMade
 - `maplibre/maplibre-gl.js`, `maplibre/maplibre-gl.css` – [MapLibre GL JS](https://maplibre.org) 4.7.1, BSD 3-Clause
 - `maplibre/leaflet-maplibre-gl.js` – [maplibre-gl-leaflet](https://github.com/maplibre/maplibre-gl-leaflet) 0.1.4, ISC
-- `peerjs.min.js` – [PeerJS](https://peerjs.com) 1.5.5, MIT, © Michelle Bu och Eric Zhang
+- `mqtt.min.js` – [MQTT.js](https://github.com/mqttjs/MQTT.js) 5.18.0, MIT
 
 # Data (`data.js`)
 

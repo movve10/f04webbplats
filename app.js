@@ -4,7 +4,6 @@
   const $ = (id) => document.getElementById(id);
   const COLORS = ['#c8102e', '#1f6feb', '#1f9d55', '#e8710a', '#8250df', '#0aa2b5', '#d63384', '#7a6400', '#3d3d3d', '#b35900'];
   const MAX_PLAYERS = 10;
-  const PEER_PREFIX = 'skanekoll-';
   const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
   const SETS = {
     kommun: { label: 'Kommunhuvudorter', filter: (t) => t.k === 1 },
@@ -588,26 +587,64 @@
     fitPoints(pts);
   }
 
-  // ---------- Tävla online (PeerJS / WebRTC) ----------
-  function peerOptions() {
-    const q = new URLSearchParams(location.search);
-    if (q.get('peerhost')) {
-      return { host: q.get('peerhost'), port: +q.get('peerport') || 9000, path: q.get('peerpath') || '/', secure: q.get('peersecure') === '1', debug: 1 };
-    }
-    return { debug: 1 };
-  }
+  // ---------- Tävla online ----------
+  // Alla meddelanden går via en publik MQTT-server över WebSocket (samma sorts trafik som en
+  // vanlig webbsida), så det funkar även på mobilnät och nät där direktkopplingar blockeras.
+  // Värden äger spelet: gästerna skickar till värdens inkorg, värden sänder till alla.
+  const BROKERS = (() => {
+    const custom = new URLSearchParams(location.search).get('mqtt');
+    if (custom) return [custom];
+    return ['wss://broker.emqx.io:8084/mqtt', 'wss://broker.hivemq.com:8884/mqtt', 'wss://test.mosquitto.org:8081/mqtt'];
+  })();
+  const PING_MS = 4000;
+  const GUEST_TIMEOUT_MS = 15000;
+  const HOST_TIMEOUT_MS = 45000;
   const randCode = () => Array.from({ length: 4 }, () => CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)]).join('');
+  const randId = () => Math.random().toString(36).slice(2, 10);
   const settingsText = (s) => `${SETS[s.set].label} · ${s.rounds} rundor · ${s.time} s per runda`;
+  const topics = (code) => {
+    const base = `skanekoll/v2/${code}`;
+    return { host: `${base}/h`, all: `${base}/a`, guest: (id) => `${base}/g/${id}` };
+  };
+
+  // Ansluter till en server; ger upp efter några sekunder så att nästa kan provas.
+  function connectBroker(url, clientId) {
+    return new Promise((resolve, reject) => {
+      const client = mqtt.connect(url, { clientId, clean: true, keepalive: 20, connectTimeout: 6000, reconnectPeriod: 2000 });
+      const timer = setTimeout(() => { client.end(true); reject(new Error('timeout')); }, 7000);
+      client.once('connect', () => { clearTimeout(timer); resolve(client); });
+    });
+  }
+  function publish(topic, msg) {
+    if (net && net.client) net.client.publish(topic, JSON.stringify(msg), { qos: 1 });
+  }
+  function listen(client, handler) {
+    client.on('message', (topic, payload) => {
+      let msg;
+      try { msg = JSON.parse(payload.toString()); } catch { return; }
+      if (msg && typeof msg === 'object') handler(topic, msg);
+    });
+  }
 
   // Tillståndet för online-spel. Värden (host) bestämmer allt, gästerna visar bara.
   let net = null;
 
   function netCleanup() {
     if (!net) return;
-    net.leaving = true;
-    clearTimeout(net.roundTimer);
-    clearTimeout(net.joinTimer);
-    try { net.peer && net.peer.destroy(); } catch { /* redan stängd */ }
+    const n = net;
+    n.leaving = true;
+    clearTimeout(n.roundTimer);
+    clearTimeout(n.joinTimer);
+    clearInterval(n.pinger);
+    if (n.client) {
+      // Säg hejdå så att de andra inte behöver vänta på en timeout
+      if (n.client.connected && n.myId) {
+        if (n.role === 'host') publish(n.t.all, { t: 'bye' });
+        else publish(n.t.host, { t: 'leave', id: n.myId });
+      }
+      const c = n.client;
+      setTimeout(() => c.end(true), 300);
+    }
     net = null;
   }
 
@@ -663,11 +700,16 @@
     hud.show(true);
     hud.bottom(true);
     hud.set({ label: 'Var ligger', town: msg.town, round: `${msg.r + 1}/${msg.total}`, score: fmtPts(me ? me.total : 0) });
-    renderWaiting(msg.players, []);
+    renderWaiting(msg.players, msg.locked || []);
     hud.action('Klicka på kartan', false, lockOnline);
     fitSkane();
     const pin = pinPlacer(me ? me.color : COLORS[0], () => { if (!net.locked) hud.action('Lås gissning', true); });
     net.getPin = pin.get;
+    if ((msg.locked || []).includes(net.myId)) {
+      net.locked = true;
+      onMapClick = null;
+      hud.action('Väntar på de andra…', false);
+    }
     hud.startTimer(msg.ms, () => {
       if (!net || net.locked) return;
       if (pin.get()) lockOnline(); else {
@@ -686,7 +728,7 @@
     onMapClick = null;
     hud.action('Väntar på de andra…', false);
     const guess = { t: 'guess', r: net.round, lat: ll.lat, lon: ll.lng };
-    if (net.role === 'host') hostGuess('host', guess); else net.conn.send(guess);
+    if (net.role === 'host') hostGuess('host', guess); else publish(net.t.host, { ...guess, id: net.myId });
   }
 
   function onReveal(msg) {
@@ -716,52 +758,62 @@
   }
 
   // ----- värd -----
-  function hostCreate(name, attempt = 0) {
+  async function hostCreate(name) {
     netCleanup();
     const code = randCode();
-    const peer = new Peer(PEER_PREFIX + code, peerOptions());
-    net = {
-      role: 'host', peer, code, myId: 'host', conns: new Map(), phase: 'lobby',
+    const self = {
+      role: 'host', code, t: topics(code), myId: 'host', phase: 'lobby', client: null, state: null,
       settings: { set: settings.set, rounds: store.get('onlineRounds', 10), time: store.get('onlineTime', 15) },
       all: [{ id: 'host', name, color: COLORS[0], total: 0, km: 0, guesses: 0, connected: true }],
     };
-    const self = net;
+    net = self;
+    const resetButton = () => { $('host-go').disabled = false; $('host-go').textContent = 'Skapa'; };
     $('host-error').classList.add('hidden');
     $('host-go').disabled = true;
     $('host-go').textContent = 'Skapar…';
 
-    peer.on('open', () => {
+    let client = null;
+    for (const url of BROKERS) {
+      try { client = await connectBroker(url, 'sk-host-' + randId()); break; } catch { /* prova nästa */ }
       if (net !== self) return;
-      $('host-go').disabled = false;
-      $('host-go').textContent = 'Skapa';
-      hostBroadcastLobby();
-    });
-    peer.on('connection', (conn) => {
-      conn.on('data', (msg) => { if (net === self) hostOnMsg(conn, msg); });
-      conn.on('close', () => { if (net === self) hostDrop(conn.peer); });
-      conn.on('error', () => { if (net === self) hostDrop(conn.peer); });
-    });
-    peer.on('disconnected', () => { if (net === self && !self.leaving) peer.reconnect(); });
-    peer.on('error', (err) => {
-      if (net !== self || self.leaving) return;
-      if (err.type === 'unavailable-id' && attempt < 4) return hostCreate(name, attempt + 1);
-      if (self.phase === 'lobby' && !peer.open) {
-        $('host-go').disabled = false;
-        $('host-go').textContent = 'Skapa';
-        $('host-error').textContent = 'Kunde inte skapa rummet (' + (err.type || err.message) + '). Kolla internet och försök igen.';
-        $('host-error').classList.remove('hidden');
-        show('screen-hostname');
-        netCleanup();
-      } else if (err.type !== 'peer-unavailable') {
-        toast('Nätverksfel: ' + (err.type || err.message));
+    }
+    if (net !== self) { if (client) client.end(true); return; }
+    if (!client) {
+      resetButton();
+      $('host-error').textContent = 'Kunde inte nå spelservern. Kolla internet och försök igen.';
+      $('host-error').classList.remove('hidden');
+      net = null;
+      return;
+    }
+    self.client = client;
+    client.subscribe(self.t.host, { qos: 1 });
+    listen(client, (topic, msg) => { if (net === self && topic === self.t.host) hostOnMsg(msg); });
+    client.on('connect', () => { if (net === self) client.subscribe(self.t.host, { qos: 1 }); });
+    self.pinger = setInterval(() => {
+      if (net !== self) return;
+      publish(self.t.all, { t: 'ping' });
+      const now = Date.now();
+      for (const p of self.all) {
+        if (p.id !== 'host' && p.connected && now - p.seen > GUEST_TIMEOUT_MS) hostDrop(p.id);
       }
-    });
+    }, PING_MS);
+    resetButton();
+    hostBroadcastLobby();
   }
 
   const publicPlayers = () => net.all.map(({ id, name, color, total, km, guesses, connected }) => ({ id, name, color, total, km, guesses, connected }));
 
+  // Det senaste läget sparas så att den som återansluter direkt hamnar rätt.
   function hostBroadcast(msg) {
-    for (const c of net.conns.values()) { if (c.open) c.send(msg); }
+    if (['lobby', 'round', 'reveal', 'final'].includes(msg.t)) net.state = msg;
+    publish(net.t.all, msg);
+  }
+  function hostCurrentState() {
+    const st = net.state;
+    if (st && st.t === 'round') {
+      return { ...st, ms: Math.max(0, net.roundEnds - Date.now()), locked: Object.keys(net.guesses), players: publicPlayers() };
+    }
+    return st;
   }
   function hostBroadcastLobby() {
     const players = publicPlayers();
@@ -769,33 +821,49 @@
     renderLobby(players, net.settings);
   }
 
-  function hostOnMsg(conn, msg) {
-    if (!msg || typeof msg !== 'object') return;
+  function hostOnMsg(msg) {
+    const id = typeof msg.id === 'string' ? msg.id.slice(0, 20) : null;
+    if (!id || id === 'host') return;
+    const p = net.all.find((x) => x.id === id);
+    if (p) p.seen = Date.now();
     if (msg.t === 'join') {
-      const reject = (reason) => { conn.send({ t: 'reject', reason }); setTimeout(() => conn.close(), 500); };
+      if (p) {
+        // Känd spelare som tappade anslutningen (t.ex. låst mobil) – släpp in igen
+        publish(net.t.guest(id), { t: 'welcome', id, state: hostCurrentState() });
+        if (!p.connected) {
+          p.connected = true;
+          toast(`${p.name} är tillbaka`);
+          if (net.phase === 'lobby') hostBroadcastLobby(); else if (net.phase === 'round') hostProgress();
+        }
+        return;
+      }
+      const reject = (reason) => publish(net.t.guest(id), { t: 'reject', reason });
       if (net.phase !== 'lobby') return reject('Spelet har redan börjat. Vänta tills omgången är slut.');
       if (net.all.length >= MAX_PLAYERS) return reject('Rummet är fullt (max 10 spelare).');
       let name = cleanName(String(msg.name || '')) || 'Spelare';
       const base = name;
-      for (let n = 2; net.all.some((p) => p.name.toLowerCase() === name.toLowerCase()); n++) name = `${base.slice(0, 13)} ${n}`;
-      const used = new Set(net.all.map((p) => p.color));
+      for (let n = 2; net.all.some((x) => x.name.toLowerCase() === name.toLowerCase()); n++) name = `${base.slice(0, 13)} ${n}`;
+      const used = new Set(net.all.map((x) => x.color));
       const color = COLORS.find((c) => !used.has(c)) || COLORS[net.all.length % COLORS.length];
-      net.all.push({ id: conn.peer, name, color, total: 0, km: 0, guesses: 0, connected: true });
-      net.conns.set(conn.peer, conn);
-      conn.send({ t: 'welcome', id: conn.peer });
+      net.all.push({ id, name, color, total: 0, km: 0, guesses: 0, connected: true, seen: Date.now() });
       hostBroadcastLobby();
+      publish(net.t.guest(id), { t: 'welcome', id, state: net.state });
       toast(`${name} gick med`);
+    } else if (!p) {
+      publish(net.t.guest(id), { t: 'rejoin' });
+    } else if (msg.t === 'ping') {
+      if (!p.connected) publish(net.t.guest(id), { t: 'rejoin' });
     } else if (msg.t === 'guess') {
-      hostGuess(conn.peer, msg);
+      hostGuess(id, msg);
+    } else if (msg.t === 'leave') {
+      hostDrop(id);
     }
   }
 
   function hostDrop(id) {
-    if (!net.conns.has(id)) return;
-    net.conns.delete(id);
     const p = net.all.find((x) => x.id === id);
-    if (!p) return;
-    toast(`${p.name} lämnade`);
+    if (!p || !p.connected) return;
+    toast(`${p.name} tappade anslutningen`);
     if (net.phase === 'lobby') {
       net.all = net.all.filter((x) => x.id !== id);
       hostBroadcastLobby();
@@ -819,6 +887,7 @@
     net.phase = 'round';
     net.guesses = {};
     const ms = net.settings.time * 1000;
+    net.roundEnds = Date.now() + ms;
     const msg = { t: 'round', r: net.r, total: net.towns.length, town: net.towns[net.r].n, ms, players: publicPlayers() };
     hostBroadcast(msg);
     onRound(msg);
@@ -837,7 +906,7 @@
   function hostProgress() {
     const locked = Object.keys(net.guesses);
     const players = publicPlayers();
-    hostBroadcast({ t: 'progress', locked, players });
+    publish(net.t.all, { t: 'progress', locked, players });
     renderWaiting(players, locked);
     const waiting = net.all.filter((p) => p.connected && !net.guesses[p.id]);
     if (waiting.length === 0) hostEndRound();
@@ -878,11 +947,11 @@
   }
 
   // ----- gäst -----
-  function joinRoom(code, name) {
+  async function joinRoom(code, name) {
     netCleanup();
-    const peer = new Peer(peerOptions());
-    net = { role: 'guest', peer, code, myId: null, conn: null, players: [] };
-    const self = net;
+    const id = randId();
+    const self = { role: 'guest', code, name, t: topics(code), myId: null, client: null, players: [], lastHost: Date.now() };
+    net = self;
     const fail = (text) => {
       if (net !== self) return;
       netCleanup();
@@ -897,62 +966,87 @@
     $('join-error').classList.add('hidden');
     $('join-go').disabled = true;
     $('join-go').textContent = 'Ansluter…';
-    self.joinTimer = setTimeout(() => fail(`Hittade inget rum med koden ${code}.`), 12000);
 
-    peer.on('open', () => {
-      if (net !== self) return;
-      const conn = peer.connect(PEER_PREFIX + code, { reliable: true, serialization: 'json' });
-      self.conn = conn;
-      conn.on('open', () => conn.send({ t: 'join', name }));
-      conn.on('data', (msg) => { if (net === self) guestOnMsg(msg, fail); });
-      conn.on('close', () => {
-        if (net !== self || self.leaving) return;
-        if (!self.myId) return;
-        netCleanup();
-        toast('Anslutningen till värden bröts.', 4000);
-        goHome();
+    // Värden kan sitta på vilken av servrarna som helst – prova dem i tur och ordning.
+    let reachedAny = false;
+    for (const url of BROKERS) {
+      let client;
+      try { client = await connectBroker(url, 'sk-' + id); } catch { if (net !== self) return; continue; }
+      if (net !== self) { client.end(true); return; }
+      reachedAny = true;
+      const answer = await new Promise((resolve) => {
+        const timer = setTimeout(() => resolve(null), 5000);
+        listen(client, (topic, msg) => {
+          if (topic === self.t.guest(id) && (msg.t === 'welcome' || msg.t === 'reject')) { clearTimeout(timer); resolve(msg); }
+        });
+        client.subscribe([self.t.guest(id), self.t.all], { qos: 1 }, () => {
+          client.publish(self.t.host, JSON.stringify({ t: 'join', id, name }), { qos: 1 });
+        });
       });
-    });
-    peer.on('disconnected', () => { if (net === self && !self.leaving) peer.reconnect(); });
-    peer.on('error', (err) => {
-      if (net !== self || self.leaving) return;
-      if (err.type === 'peer-unavailable') {
-        if (!self.myId) fail(`Hittade inget rum med koden ${code}.`);
-        return;
-      }
-      if (!self.myId) fail('Kunde inte ansluta (' + (err.type || err.message) + '). Kolla internet och försök igen.');
-      else toast('Nätverksfel: ' + (err.type || err.message));
-    });
+      if (net !== self) { client.end(true); return; }
+      if (!answer) { client.end(true); continue; }
+      if (answer.t === 'reject') { client.end(true); return fail(answer.reason); }
+      // Insläppt!
+      self.client = client;
+      self.myId = id;
+      self.lastHost = Date.now();
+      $('join-go').disabled = false;
+      $('join-go').textContent = 'Gå med';
+      client.removeAllListeners('message');
+      listen(client, (topic, msg) => { if (net === self) guestOnMsg(msg); });
+      client.on('connect', () => {
+        // Återansluten efter t.ex. låst skärm – säg till värden att vi är tillbaka
+        if (net !== self) return;
+        self.lastHost = Date.now();
+        client.subscribe([self.t.guest(id), self.t.all], { qos: 1 });
+        publish(self.t.host, { t: 'join', id, name });
+      });
+      self.pinger = setInterval(() => {
+        if (net !== self || !client.connected) return;
+        publish(self.t.host, { t: 'ping', id });
+        if (Date.now() - self.lastHost > HOST_TIMEOUT_MS) {
+          netCleanup();
+          toast('Tappade kontakten med värden.', 4000);
+          goHome();
+        }
+      }, PING_MS);
+      applyState(answer.state);
+      return;
+    }
+    fail(reachedAny ? `Hittade inget rum med koden ${code}. Kolla att koden stämmer och att värden har rummet öppet.` : 'Kunde inte nå spelservern. Kolla internet och försök igen.');
   }
 
-  function guestOnMsg(msg, fail) {
-    if (!msg || typeof msg !== 'object') return;
+  function applyState(st) {
+    if (!st) return;
+    if (st.t === 'lobby') renderLobby(st.players, st.settings);
+    else if (st.t === 'round') onRound(st);
+    else if (st.t === 'reveal') onReveal(st);
+    else if (st.t === 'final') onFinal(st);
+  }
+
+  function guestOnMsg(msg) {
+    net.lastHost = Date.now();
     switch (msg.t) {
       case 'welcome':
-        clearTimeout(net.joinTimer);
-        net.myId = msg.id;
-        $('join-go').disabled = false;
-        $('join-go').textContent = 'Gå med';
+        applyState(msg.state);
         break;
-      case 'reject':
-        clearTimeout(net.joinTimer);
-        fail(msg.reason);
+      case 'rejoin':
+        publish(net.t.host, { t: 'join', id: net.myId, name: net.name });
+        break;
+      case 'bye':
+        netCleanup();
+        toast('Värden stängde rummet.', 4000);
+        goHome();
         break;
       case 'lobby':
-        renderLobby(msg.players, msg.settings);
-        break;
       case 'round':
-        onRound(msg);
+      case 'reveal':
+      case 'final':
+        applyState(msg);
         break;
       case 'progress':
         net.players = msg.players;
-        if (net.round !== undefined && !$('hud').classList.contains('hidden')) renderWaiting(msg.players, msg.locked);
-        break;
-      case 'reveal':
-        onReveal(msg);
-        break;
-      case 'final':
-        onFinal(msg);
+        if (net.round !== undefined && !$('hud').classList.contains('hidden') && $('hud-label').textContent === 'Var ligger') renderWaiting(msg.players, msg.locked);
         break;
     }
   }
@@ -1043,7 +1137,7 @@
     const url = new URL(location.href);
     url.search = '';
     url.searchParams.set('rum', net.code);
-    for (const k of ['peerhost', 'peerport', 'peerpath', 'peersecure']) {
+    for (const k of ['mqtt']) {
       const v = new URLSearchParams(location.search).get(k);
       if (v) url.searchParams.set(k, v);
     }

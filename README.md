@@ -21,10 +21,10 @@ python3 -m http.server 8080
 
 eller slå på **GitHub Pages** (Settings → Pages → Deploy from branch, rot-mappen).
 
-Online-läget kopplar spelarna direkt till varandra med WebRTC via [PeerJS](https://peerjs.com) och deras gratis signalserver, så ingen egen server behövs. För att testa mot en egen PeerJS-server: lägg till `?peerhost=127.0.0.1&peerport=9000` i adressen.
+Online-läget skickar meddelanden via en publik MQTT-server över WebSocket (EMQX, med HiveMQ och Mosquitto som reserv), så ingen egen server behövs och det fungerar även på mobilnät. Den som tappar anslutningen (t.ex. låser mobilen) släpps automatiskt in igen. För att testa mot en egen server: lägg till `?mqtt=ws://127.0.0.1:8888` i adressen.
 
 ## Filer
 
 - `index.html`, `style.css`, `app.js` – själva appen
 - `data.js` – Skånes gräns och alla orter (genererad från Natural Earth och GeoNames, se `vendor/LICENSES.md`)
-- `vendor/` – Leaflet och PeerJS
+- `vendor/` – Leaflet, MapLibre och MQTT.js
