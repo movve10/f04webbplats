@@ -4,11 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Skånekoll</title>
-  <meta name="description" content="Öva på skånska orter och tävla mot kompisar – vem har bäst koll på Skåne?">
+  <meta name="description" content="Öva på orter i Skåne och hela Sverige och tävla mot kompisar, själv eller i lag.">
   <meta name="theme-color" content="#c8102e">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Crect width='10' height='10' fill='%23c8102e'/%3E%3Crect x='3' width='1.6' height='10' fill='%23ffcd00'/%3E%3Crect y='4.2' width='10' height='1.6' fill='%23ffcd00'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="vendor/leaflet.css?v=4">
-  <link rel="stylesheet" href="style.css?v=4">
+  <link rel="stylesheet" href="vendor/leaflet.css?v=5">
+  <link rel="stylesheet" href="style.css?v=5">
 </head>
 <body>
   <div id="map"></div>
@@ -40,20 +40,19 @@
     <section class="screen" id="screen-home">
       <div class="card">
         <div class="brand">
-          <div class="flag" aria-hidden="true"></div>
+          <div class="flag" id="brand-flag" aria-hidden="true"></div>
           <div>
             <h1>Skånekoll</h1>
-            <p class="sub">Hörru, har du koll på Skåne?</p>
+            <p class="sub" id="brand-sub">Hörru, har du koll på Skåne?</p>
           </div>
         </div>
 
         <div class="field">
           <label>Vilka orter?</label>
-          <div class="seg" id="set-seg">
-            <button data-v="kommun">Kommunhuvudorter</button>
-            <button data-v="stor">Större orter</button>
-            <button data-v="alla">Alla orter</button>
+          <div class="seg" id="region-seg">
+            <button data-v="skane">Skåne</button><button data-v="sverige">Hela Sverige</button>
           </div>
+          <div class="seg" id="set-seg"></div>
           <div class="hint" id="set-hint"></div>
         </div>
 
@@ -69,11 +68,11 @@
           </button>
         </div>
 
-        <h2>Tävla (2–10 spelare)</h2>
+        <h2>Tävla (2–100 spelare)</h2>
         <div class="grid2">
           <button class="mode" id="go-host">
             <span class="mode-title">Skapa rum</span>
-            <span class="mode-desc">Alla spelar på sin egen mobil</span>
+            <span class="mode-desc">Alla mot alla eller i lag, på varsin mobil</span>
           </button>
           <button class="mode" id="go-join">
             <span class="mode-title">Gå med i rum</span>
@@ -82,15 +81,15 @@
         </div>
         <button class="btn ghost wide" id="go-local">Spela på samma enhet (turas om)</button>
 
-        <label class="check"><input type="checkbox" id="opt-tiles"> Visa bakgrundskarta med vägar (lättare)</label>
-        <div class="version">Version 4</div>
+        <label class="check"><input type="checkbox" id="opt-tiles"> Visa bakgrundskarta med vägar och sjöar</label>
+        <div class="version">Version 5</div>
       </div>
     </section>
 
     <section class="screen hidden" id="screen-local">
       <div class="card">
         <h1>Samma enhet</h1>
-        <p class="sub">Skriv in alla som är med. Ni turas om att gissa – den som kommer närmast får mest poäng.</p>
+        <p class="sub">Skriv in alla som är med. Ni turas om att gissa – den som kommer närmast får mest poäng. Är ni i lag? Skriv lagnamnen i stället.</p>
         <div id="local-players"></div>
         <div class="row">
           <input type="text" id="local-name" maxlength="16" placeholder="Namn" autocomplete="off">
@@ -154,16 +153,37 @@
         </div>
         <div class="hint" id="lobby-status">Ansluter…</div>
         <h2>Spelare <span id="lobby-count"></span></h2>
+        <div id="lobby-teambox" class="hidden">
+          <div id="lobby-teams"></div>
+          <div class="row">
+            <input type="text" id="team-name" maxlength="16" placeholder="Nytt lag…" autocomplete="off" aria-label="Lagets namn">
+            <button class="btn" id="team-add">Skapa lag</button>
+          </div>
+          <div class="row" id="lobby-teamhost">
+            <button class="btn small" id="team-fewer" aria-label="Färre lag">−</button>
+            <span id="team-count">2 lag</span>
+            <button class="btn small" id="team-more" aria-label="Fler lag">+</button>
+            <button class="btn small" id="team-shuffle">Slumpa lag</button>
+            <button class="btn small" id="team-fill">Placera resten</button>
+          </div>
+          <h2 id="lobby-loose-title"></h2>
+        </div>
         <ul class="players" id="lobby-players"></ul>
 
         <div id="lobby-settings">
           <div class="field">
-            <label>Vilka orter?</label>
-            <div class="seg" id="lobby-set-seg">
-              <button data-v="kommun">Kommunhuvudorter</button>
-              <button data-v="stor">Större orter</button>
-              <button data-v="alla">Alla orter</button>
+            <label>Spelsätt</label>
+            <div class="seg" id="lobby-teams-seg">
+              <button data-v="alla">Alla mot alla</button><button data-v="lag">Lag</button>
             </div>
+            <div class="hint">I lag gissar alla själva, och laget får snittet av medlemmarnas poäng.</div>
+          </div>
+          <div class="field">
+            <label>Vilka orter?</label>
+            <div class="seg" id="lobby-region-seg">
+              <button data-v="skane">Skåne</button><button data-v="sverige">Hela Sverige</button>
+            </div>
+            <div class="seg" id="lobby-set-seg"></div>
           </div>
           <div class="field">
             <label>Antal rundor</label>
@@ -201,6 +221,10 @@
         <h1 id="results-title">Resultat</h1>
         <p class="sub" id="results-sub"></p>
         <ol class="leaderboard" id="results-list"></ol>
+        <div id="results-extra-wrap" class="hidden">
+          <h2>Bästa spelare</h2>
+          <ol class="leaderboard" id="results-extra"></ol>
+        </div>
         <div class="row end">
           <button class="btn ghost" id="results-home">Till menyn</button>
           <button class="btn primary" id="results-again">Spela igen</button>
@@ -211,9 +235,10 @@
 
   <div id="toast" class="hidden"></div>
 
-  <script src="vendor/leaflet.js?v=4"></script>
-  <script src="vendor/mqtt.min.js?v=4"></script>
-  <script src="data.js?v=4"></script>
-  <script src="app.js?v=4"></script>
+  <script src="vendor/leaflet.js?v=5"></script>
+  <script src="vendor/mqtt.min.js?v=5"></script>
+  <script src="data.js?v=5"></script>
+  <script src="data-sverige.js?v=5"></script>
+  <script src="app.js?v=5"></script>
 </body>
 </html>

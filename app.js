@@ -3,13 +3,31 @@
 
   const $ = (id) => document.getElementById(id);
   const COLORS = ['#c8102e', '#1f6feb', '#1f9d55', '#e8710a', '#8250df', '#0aa2b5', '#d63384', '#7a6400', '#3d3d3d', '#b35900'];
-  const MAX_PLAYERS = 10;
+  const MAX_PLAYERS = 100;
+  const MIN_TEAM = 2;
+  // De första färgerna är handplockade, resten sprids ut runt färgcirkeln
+  const colorFor = (i) => COLORS[i] || `hsl(${Math.round(i * 137.5) % 360}, 65%, ${30 + (i % 3) * 8}%)`;
   const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
   const SETS = {
-    kommun: { label: 'Kommunhuvudorter', filter: (t) => t.k === 1 },
-    stor: { label: 'Större orter', filter: (t) => t.k === 1 || t.pop >= 2000 },
-    alla: { label: 'Alla orter', filter: () => true },
+    kommun: { region: 'skane', label: 'Kommunhuvudorter', short: 'Kommunhuvudorter', filter: (t) => t.k === 1, hint: 'centralorten i varje skånsk kommun. Bra start!' },
+    stor: { region: 'skane', label: 'Större orter', short: 'Större orter', filter: (t) => t.k === 1 || t.pop >= 2000, hint: 'kommunhuvudorter plus orter med minst 2 000 invånare.' },
+    alla: { region: 'skane', label: 'Alla orter', short: 'Alla orter', filter: () => true, hint: 'ända ner till byar med ett par hundra invånare. För riktiga skåningar.' },
+    'se-stora': { region: 'sverige', label: 'Stora städer i Sverige', short: 'Stora städer', filter: (t) => t.lvl === 1, hint: 'residensstäderna och andra stora städer. Bra start!' },
+    'se-fler': { region: 'sverige', label: 'Fler städer i Sverige', short: 'Fler städer', filter: (t) => t.lvl <= 2, hint: 'från Ystad till Kiruna, utspritt över hela landet.' },
+    'se-alla': { region: 'sverige', label: 'Alla kommuner i Sverige', short: 'Alla kommuner', filter: () => true, hint: 'centralorten i varje svensk kommun. Svårt!' },
   };
+  // scale: hur snabbt poängen sjunker med avståndet (km)
+  const REGIONS = {
+    skane: {
+      name: 'Skåne', towns: TOWNS, sets: ['kommun', 'stor', 'alla'], scale: 18,
+      bounds: L.latLngBounds([55.32, 12.42], [56.57, 14.62]), maxBounds: L.latLngBounds([53.9, 11.1], [57.32, 15.94]), minZoom: 7, revealZoom: 9,
+    },
+    sverige: {
+      name: 'Hela Sverige', towns: TOWNS_SE, sets: ['se-stora', 'se-fler', 'se-alla'], scale: 150,
+      bounds: L.latLngBounds([55.25, 10.9], [69.1, 24.2]), maxBounds: L.latLngBounds([28, -44], [80, 74]), minZoom: 3, revealZoom: 7,
+    },
+  };
+  const regionOf = (set) => SETS[set].region;
 
   const store = {
     get(key, fallback) {
@@ -23,13 +41,13 @@
   const settings = {
     set: store.get('set', 'kommun'),
     localRounds: store.get('localRounds', 10),
-    tiles: store.get('tiles', false),
+    tiles: store.get('bakgrund', true),
   };
   if (!SETS[settings.set]) settings.set = 'kommun';
 
   // ---------- hjälpfunktioner ----------
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const townsFor = (set) => TOWNS.filter(SETS[set].filter);
+  const townsFor = (set) => REGIONS[regionOf(set)].towns.filter(SETS[set].filter);
   function shuffle(arr) {
     const a = arr.slice();
     for (let i = a.length - 1; i > 0; i--) {
@@ -44,7 +62,7 @@
     const a = Math.sin(dLat / 2) ** 2 + Math.cos(lat1 * rad) * Math.cos(lat2 * rad) * Math.sin(dLon / 2) ** 2;
     return 2 * R * Math.asin(Math.sqrt(a));
   }
-  const pointsFor = (km) => Math.round(1000 * Math.exp(-km / 18));
+  const pointsFor = (km, set) => Math.round(1000 * Math.exp(-km / REGIONS[regionOf(set)].scale));
   function fmtKm(km) {
     if (km == null) return '–';
     if (km < 1) return Math.round(km * 1000) + ' m';
@@ -55,6 +73,7 @@
     const s = Math.round(ms / 1000);
     return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
   }
+  const dot = (color) => `<span class="dot" style="background:${esc(color)}"></span>`;
   function cleanName(s) { return s.trim().replace(/\s+/g, ' ').slice(0, 16); }
 
   let toastTimer = null;
@@ -67,31 +86,36 @@
   }
 
   // ---------- karta ----------
-  const SKANE_BOUNDS = L.latLngBounds([55.32, 12.42], [56.57, 14.62]);
   const map = L.map('map', {
     zoomControl: false,
     zoomSnap: 0.25,
-    minZoom: 7,
     maxZoom: 13,
     doubleClickZoom: false,
-    maxBounds: SKANE_BOUNDS.pad(0.6),
     maxBoundsViscosity: 0.8,
   });
   map.attributionControl.setPrefix(false);
   map.attributionControl.addAttribution('Kartdata: Natural Earth · Orter: GeoNames');
-  map.fitBounds(SKANE_BOUNDS);
 
-  const otherStyle = { color: '#cbc4b4', weight: 1, fillColor: '#e2ddd0', fillOpacity: 1 };
-  const othersLayer = L.geoJSON([GEO.sweden, GEO.denmark], { style: otherStyle, interactive: false }).addTo(map);
-  const skaneLayer = L.geoJSON(GEO.skane, { interactive: false }).addTo(map);
+  const mapLayers = {
+    skane: {
+      others: L.geoJSON([GEO.sweden, GEO.denmark], { interactive: false }),
+      focus: L.geoJSON(GEO.skane, { interactive: false }),
+    },
+    sverige: {
+      others: L.geoJSON(GEO.grannar, { interactive: false }),
+      focus: L.geoJSON(GEO.sverige, { interactive: false }),
+    },
+  };
+  let region = null;
   const gameLayer = L.layerGroup().addTo(map);
 
   // Bakgrundskarta med vägar: OpenFreeMap (gratis vektorkarta utan API-nyckel) där alla
-  // ortnamn och etiketter tas bort så att man inte kan fuska. Laddas först när den slås på.
+  // ortnamn och etiketter tas bort så att man inte kan fuska. Den enkla kartan visas tills den har laddat.
   // Går den inte att ladda (eller saknas WebGL) används Esris grå karta utan namn i stället.
   const OSM_ATTR = '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>';
   let baseLayer = null;
   let baseLoading = null;
+  let baseReady = false;
 
   function loadScript(src) {
     return new Promise((resolve, reject) => {
@@ -116,7 +140,9 @@
     document.head.appendChild(css);
     await loadScript('vendor/maplibre/maplibre-gl.js');
     await loadScript('vendor/maplibre/leaflet-maplibre-gl.js');
-    const res = await fetch('https://tiles.openfreemap.org/styles/positron');
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(), 8000);
+    const res = await fetch('https://tiles.openfreemap.org/styles/positron', { signal: abort.signal }).finally(() => clearTimeout(timer));
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const style = await res.json();
     style.layers = style.layers.filter((l) => l.type !== 'symbol');
@@ -140,17 +166,43 @@
     return baseLoading;
   }
 
-  function applyTiles() {
-    if (settings.tiles) {
-      getBaseLayer().then((layer) => { if (settings.tiles) layer.addTo(map); });
-      othersLayer.setStyle({ ...otherStyle, fillOpacity: 0.55 });
-      skaneLayer.setStyle({ color: '#c8102e', weight: 2, fillOpacity: 0 });
-    } else {
-      if (baseLayer) map.removeLayer(baseLayer);
-      othersLayer.setStyle(otherStyle);
-      skaneLayer.setStyle({ color: '#8f8571', weight: 1.5, fillColor: '#f6f1e4', fillOpacity: 1 });
-    }
+  function styleMap() {
+    const { others, focus } = mapLayers[region];
+    const tiles = settings.tiles && baseReady;
+    others.setStyle({ color: '#cbc4b4', weight: 1, fillColor: '#e2ddd0', fillOpacity: tiles ? 0.55 : 1 });
+    focus.setStyle(tiles
+      ? { color: '#c8102e', weight: region === 'skane' ? 2 : 1.2, fillOpacity: 0 }
+      : { color: '#8f8571', weight: region === 'skane' ? 1.5 : 1, fillColor: '#f6f1e4', fillOpacity: 1 });
   }
+  async function applyTiles() {
+    if (!settings.tiles) {
+      if (baseLayer) map.removeLayer(baseLayer);
+      baseReady = false;
+      styleMap();
+      return;
+    }
+    const layer = await getBaseLayer();
+    if (!settings.tiles || map.hasLayer(layer)) return;
+    layer.addTo(map);
+    const ready = () => { if (map.hasLayer(layer)) { baseReady = true; styleMap(); } };
+    if (layer.getMaplibreMap) layer.getMaplibreMap().once('load', ready); else layer.once('tileload', ready);
+  }
+
+  function setRegion(name) {
+    if (region === name) return;
+    if (region) Object.values(mapLayers[region]).forEach((l) => map.removeLayer(l));
+    region = name;
+    const r = REGIONS[name];
+    map.setMaxBounds(null);
+    map.setMinZoom(3);
+    map.fitBounds(r.bounds, { animate: false });
+    map.setMinZoom(r.minZoom);
+    map.setMaxBounds(r.maxBounds);
+    mapLayers[name].others.addTo(map).bringToBack();
+    mapLayers[name].focus.addTo(map);
+    styleMap();
+  }
+  setRegion(regionOf(settings.set));
   applyTiles();
 
   let onMapClick = null;
@@ -159,16 +211,16 @@
   function mapPadding() {
     const top = $('hud').classList.contains('hidden') ? 10 : document.querySelector('.hud-top').offsetHeight + 12;
     const bottomEl = $('hud-bottom');
-    const bottom = $('hud').classList.contains('hidden') || bottomEl.classList.contains('hidden') ? 10 : bottomEl.offsetHeight + 24;
+    const bottom = $('hud').classList.contains('hidden') || bottomEl.classList.contains('hidden') ? document.querySelector('.leaflet-control-attribution').offsetHeight + 10 : bottomEl.offsetHeight + 24;
     return { paddingTopLeft: [10, top], paddingBottomRight: [10, bottom] };
   }
-  function fitSkane() {
+  function fitRegion() {
     map.invalidateSize();
-    map.fitBounds(SKANE_BOUNDS, { ...mapPadding(), animate: false });
+    map.fitBounds(REGIONS[region].bounds, { ...mapPadding(), animate: false });
   }
   function fitPoints(latlngs) {
     map.invalidateSize();
-    map.flyToBounds(L.latLngBounds(latlngs).pad(0.25), { ...mapPadding(), maxZoom: 9, duration: 0.6 });
+    map.flyToBounds(L.latLngBounds(latlngs).pad(0.25), { ...mapPadding(), maxZoom: REGIONS[region].revealZoom, duration: 0.6 });
   }
 
   function answerMarker(town) {
@@ -278,7 +330,8 @@
     stopGame();
     hud.show(false);
     show('screen-home');
-    fitSkane();
+    setRegion(regionOf(settings.set));
+    fitRegion();
   }
 
   $('hud-quit').addEventListener('click', () => {
@@ -287,23 +340,30 @@
     goHome();
   });
 
-  function showResults({ title, sub, rows, again }) {
+  function resultRows(rows) {
+    return rows.map((r, i) => `
+      <li class="${r.first ? 'first' : ''}${r.me ? ' me' : ''}">
+        <span class="pos">${r.pos ?? i + 1}</span>
+        <span class="who">${r.color ? dot(r.color) : ''}<span>${esc(r.name)}</span></span>
+        <span class="pts">${esc(r.value)}${r.detail ? `<small>${esc(r.detail)}</small>` : ''}</span>
+      </li>`).join('');
+  }
+  // extra: spelarlistan som visas under lagen i lagläget
+  function showResults({ title, sub, rows, extra, again }) {
     hud.stopTimer();
     hud.show(false);
     onMapClick = null;
-    fitSkane();
+    fitRegion();
     $('results-title').textContent = title;
     $('results-sub').textContent = sub || '';
-    $('results-list').innerHTML = rows.map((r, i) => `
-      <li class="${r.first ? 'first' : ''}">
-        <span class="pos">${r.pos ?? i + 1}</span>
-        <span class="who">${r.color ? `<span class="dot" style="background:${r.color}"></span>` : ''}<span>${esc(r.name)}</span></span>
-        <span class="pts">${esc(r.value)}${r.detail ? `<small>${esc(r.detail)}</small>` : ''}</span>
-      </li>`).join('');
+    $('results-list').innerHTML = resultRows(rows);
     $('results-list').classList.toggle('hidden', rows.length === 0);
+    $('results-extra').innerHTML = extra ? resultRows(extra) : '';
+    $('results-extra-wrap').classList.toggle('hidden', !extra);
     againFn = again;
     $('results-again').classList.toggle('hidden', !again);
     show('screen-results');
+    $('overlay').scrollTop = 0;
   }
   $('results-home').addEventListener('click', () => {
     if (game && game.onResultsHome) game.onResultsHome();
@@ -311,27 +371,35 @@
   });
   $('results-again').addEventListener('click', () => { if (againFn) againFn(); });
 
-  function roundTable(rows) {
+  // Visar de bästa raderna, plus den egna om den hamnar längre ner
+  const TABLE_ROWS = 6;
+  function roundTable(rows, meId) {
     const best = rows.find((r) => r.d != null);
-    return `<table class="round-table">${rows.map((r) => `
-      <tr class="${r === best ? 'best' : ''}">
-        <td class="n"><span class="dot" style="background:${r.color}"></span>${esc(r.name)}</td>
-        <td class="r ${r.d == null ? 'muted' : ''}">${r.d == null ? 'ingen gissning' : fmtKm(r.d)}</td>
-        <td class="r">+${r.pts}</td>
-        <td class="r muted">${fmtPts(r.total)}</td>
+    const many = rows.length > TABLE_ROWS;
+    const shown = rows.map((r, i) => ({ ...r, i })).filter((r) => r.i < TABLE_ROWS || (meId && r.id === meId));
+    return `<table class="round-table">${shown.map((r) => `
+      <tr class="${rows[r.i] === best ? 'best' : ''}${meId && r.id === meId ? ' me' : ''}">
+        <td class="n">${many ? `<span class="muted">${r.i + 1}</span>` : ''}${dot(r.color)}<span>${esc(r.name)}</span></td>
+        <td class="r ${r.d == null ? 'muted' : ''}">${r.d == null ? 'ingen gissning' : (r.members ? 'snitt ' : '') + fmtKm(+r.d)}</td>
+        <td class="r">+${+r.pts}</td>
+        <td class="r muted">${fmtPts(+r.total)}</td>
       </tr>`).join('')}</table>`;
   }
 
-  function standings(players) {
+  function standings(players, meId) {
     const sorted = players.slice().sort((a, b) => b.total - a.total || a.km - b.km);
     let pos = 0;
     return sorted.map((p, i) => {
       if (i === 0 || p.total !== sorted[i - 1].total) pos = i + 1;
       return {
-        pos, first: pos === 1, name: p.name, color: p.color, value: fmtPts(p.total),
+        pos, first: pos === 1, me: !!meId && p.id === meId, name: p.name, color: p.color, value: fmtPts(p.total),
         detail: p.guesses ? 'snitt ' + fmtKm(p.km / p.guesses) : 'inga gissningar',
       };
     });
+  }
+  function winnerTitle(rows) {
+    const winners = rows.filter((r) => r.first);
+    return winners.length > 1 ? `Oavgjort: ${winners.map((r) => r.name).join(' & ')}!` : `${rows[0].name} vinner! 🏆`;
   }
 
   // ---------- Öva: Hitta orten (Seterra-stil) ----------
@@ -349,9 +417,9 @@
     hud.show(true);
     hud.bottom(false);
     hud.set({ label: 'Klicka på', town: queue[0].n, round: `1/${queue.length}`, score: '0:00' });
-    fitSkane();
+    fitRegion();
 
-    const radius = all.length > 100 ? 4.5 : all.length > 40 ? 5.5 : 7;
+    const radius = all.length > 200 ? 4 : all.length > 100 ? 4.5 : all.length > 40 ? 5.5 : 7;
     for (const t of all) {
       const m = L.circleMarker([t.lat, t.lon], {
         radius, color: '#1d1d1f', weight: 1.5, fillColor: '#ffffff', fillOpacity: 1, bubblingMouseEvents: false,
@@ -447,7 +515,7 @@
       hud.set({ label: 'Var ligger', town: t.n, round: `${g.r + 1}/${towns.length}`, score: fmtPts(g.total) });
       hud.info('');
       hud.action('Klicka på kartan', false, lock);
-      fitSkane();
+      fitRegion();
       g.pin = pinPlacer('#1f6feb', () => hud.action('Lås gissning', true));
     }
     function lock() {
@@ -456,7 +524,7 @@
       if (!ll) return;
       onMapClick = null;
       const d = distanceKm(ll.lat, ll.lng, t.lat, t.lon);
-      const pts = pointsFor(d);
+      const pts = pointsFor(d, settings.set);
       g.total += pts;
       g.km += d;
       g.rows.push({ t, d, pts });
@@ -482,11 +550,11 @@
 
   function renderLocalSetup() {
     $('local-players').innerHTML = local.players.map((p, i) => `
-      <div class="p"><span class="dot" style="background:${COLORS[i]}"></span>${esc(p)}
+      <div class="p">${dot(colorFor(i))}${esc(p)}
       <button class="rm" data-i="${i}" aria-label="Ta bort">✕</button></div>`).join('');
     $('local-start').disabled = local.players.length < 2;
     $('local-add').disabled = local.players.length >= MAX_PLAYERS;
-    $('local-name').placeholder = local.players.length >= MAX_PLAYERS ? 'Max 10 spelare' : `Spelare ${local.players.length + 1}`;
+    $('local-name').placeholder = local.players.length >= MAX_PLAYERS ? `Max ${MAX_PLAYERS} spelare` : `Spelare ${local.players.length + 1}`;
     store.set('localPlayers', local.players);
   }
   function addLocalPlayer() {
@@ -511,7 +579,7 @@
   function startLocal() {
     stopGame();
     const towns = shuffle(townsFor(settings.set)).slice(0, settings.localRounds);
-    const players = local.players.map((name, i) => ({ name, color: COLORS[i], total: 0, km: 0, guesses: 0 }));
+    const players = local.players.map((name, i) => ({ name, color: colorFor(i), total: 0, km: 0, guesses: 0 }));
     const g = { r: -1, turn: 0, guesses: [] };
     game = g;
     g.confirmQuit = 'Avsluta spelet?';
@@ -540,7 +608,7 @@
         hud.set({ label: `${p.name}, var ligger`, town: towns[g.r].n, round: `${g.r + 1}/${towns.length}`, score: fmtPts(p.total) });
         hud.info('');
         hud.action('Klicka på kartan', false, lock);
-        fitSkane();
+        fitRegion();
         g.pin = pinPlacer(p.color, () => hud.action('Lås gissning', true));
       };
     }
@@ -558,7 +626,7 @@
       const rows = players.map((p, i) => {
         const ll = g.guesses[i];
         const d = distanceKm(ll.lat, ll.lng, t.lat, t.lon);
-        const pts = pointsFor(d);
+        const pts = pointsFor(d, settings.set);
         p.total += pts; p.km += d; p.guesses++;
         return { name: p.name, color: p.color, lat: ll.lat, lon: ll.lng, d, pts, total: p.total };
       }).sort((a, b) => a.d - b.d);
@@ -569,19 +637,21 @@
     }
     function finish() {
       const rows = standings(players);
-      showResults({ title: `${rows[0].name} vinner! 🏆`, sub: `${towns.length} rundor · ${SETS[settings.set].label}`, rows, again: startLocal });
+      showResults({ title: winnerTitle(rows), sub: `${towns.length} rundor · ${SETS[settings.set].label}`, rows, again: startLocal });
     }
   }
 
-  function drawReveal(town, rows) {
+  function drawReveal(town, rows, meId) {
     gameLayer.clearLayers();
     const pts = [[town.lat, town.lon]];
-    for (const r of rows) {
-      if (r.lat == null) continue;
-      guessLine([r.lat, r.lon], [town.lat, town.lon], r.color).addTo(gameLayer);
-      guessMarker(r.lat, r.lon, r.color, rows.length > 1 ? r.name : null).addTo(gameLayer);
+    const guessed = rows.filter((r) => r.lat != null);
+    // Med många spelare får bara den bästa och en själv namnskylt, annars blir det gröt
+    const labelled = (r, i) => rows.length > 1 && (rows.length <= 10 || i === 0 || r.id === meId);
+    for (const r of guessed) guessLine([r.lat, r.lon], [town.lat, town.lon], r.color).addTo(gameLayer);
+    guessed.forEach((r, i) => {
+      guessMarker(r.lat, r.lon, r.color, labelled(r, i) ? r.name : null).addTo(gameLayer);
       pts.push([r.lat, r.lon]);
-    }
+    });
     answerMarker(town).addTo(gameLayer);
     hud.bottom(true);
     fitPoints(pts);
@@ -596,14 +666,14 @@
     if (custom) return [custom];
     return ['wss://broker.emqx.io:8084/mqtt', 'wss://broker.hivemq.com:8884/mqtt', 'wss://test.mosquitto.org:8081/mqtt'];
   })();
-  const PING_MS = 4000;
-  const GUEST_TIMEOUT_MS = 15000;
+  const PING_MS = 5000;
+  const GUEST_TIMEOUT_MS = 18000;
   const HOST_TIMEOUT_MS = 45000;
   const randCode = () => Array.from({ length: 4 }, () => CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)]).join('');
   const randId = () => Math.random().toString(36).slice(2, 10);
-  const settingsText = (s) => `${SETS[s.set].label} · ${s.rounds} rundor · ${s.time} s per runda`;
+  const settingsText = (s) => `${SETS[s.set].label} · ${s.rounds} rundor · ${s.time} s per runda${s.teams ? ' · lag' : ''}`;
   const topics = (code) => {
-    const base = `skanekoll/v2/${code}`;
+    const base = `skanekoll/v3/${code}`;
     return { host: `${base}/h`, all: `${base}/a`, guest: (id) => `${base}/g/${id}` };
   };
 
@@ -638,7 +708,8 @@
     const n = net;
     n.leaving = true;
     clearTimeout(n.roundTimer);
-    clearTimeout(n.joinTimer);
+    clearTimeout(n.lobbyTimer);
+    clearTimeout(n.progressTimer);
     clearInterval(n.pinger);
     // Säg hejdå så att de andra inte behöver vänta på en timeout
     if (n.myId) {
@@ -659,52 +730,117 @@
   }
 
   // ----- gemensam online-UI -----
-  function renderLobby(players, s) {
+  function setHtml(id, html) {
+    // Rör inte sidan i onödan – annars kan ett tryck missas när listan ritas om
+    const el = $(id);
+    if (el.lastHtml !== html) { el.innerHTML = html; el.lastHtml = html; }
+  }
+  const tagFor = (p) => [p.id === 'host' && 'värd', p.id === net.myId && 'du'].filter(Boolean).join(' · ');
+
+  function renderLobby({ players, teams, settings: s }) {
     const isHost = net.role === 'host';
+    net.players = players;
+    net.teams = teams;
+    net.inRound = false;
+    const loose = s.teams ? players.filter((p) => !p.team) : players;
+    const mine = (players.find((p) => p.id === net.myId) || {}).team;
     $('lobby-code').textContent = net.code;
     $('lobby-count').textContent = `(${players.length}/${MAX_PLAYERS})`;
-    $('lobby-players').innerHTML = players.map((p) => `
-      <li><span class="dot" style="background:${p.color}"></span>${esc(p.name)}
-      <span class="tag">${p.id === 'host' ? 'värd' : ''}${p.id === net.myId ? (p.id === 'host' ? ' · du' : 'du') : ''}</span></li>`).join('');
+    $('lobby-teambox').classList.toggle('hidden', !s.teams);
+    $('lobby-teamhost').classList.toggle('hidden', !isHost);
+    setHtml('lobby-teams', !s.teams ? '' : teams.map((t) => {
+      const members = players.filter((p) => p.team === t.id);
+      return `<div class="team${t.id === mine ? ' mine' : ''}" style="border-left-color:${esc(t.color)}">
+        <div class="team-info"><b>${esc(t.name)}</b> <span class="muted">${members.length} st${members.length < MIN_TEAM ? ` – minst ${MIN_TEAM} behövs` : ''}</span>
+        <div class="team-members">${members.map((p) => esc(p.name) + (tagFor(p) ? ` (${tagFor(p)})` : '')).join(', ')}</div></div>
+        <button class="btn small" data-team="${t.id === mine ? '' : esc(t.id)}">${t.id === mine ? 'Lämna' : 'Gå med'}</button></div>`;
+    }).join(''));
+    $('lobby-loose-title').classList.toggle('hidden', !s.teams || !loose.length);
+    $('lobby-loose-title').textContent = `Utan lag (${loose.length})`;
+    setHtml('lobby-players', loose.map((p) => `
+      <li>${dot(p.color)}<span class="name">${esc(p.name)}</span><span class="tag">${tagFor(p)}</span></li>`).join(''));
     $('lobby-settings').classList.toggle('hidden', !isHost);
     $('lobby-guest-settings').classList.toggle('hidden', isHost);
     $('lobby-guest-settings').textContent = settingsText(s);
     $('lobby-start').classList.toggle('hidden', !isHost);
-    $('lobby-start').disabled = players.length < 2;
-    $('lobby-status').textContent = isHost
-      ? (players.length < 2 ? 'Väntar på spelare… Dela koden eller länken!' : 'Starta när alla är med.')
-      : 'Väntar på att värden startar spelet…';
+    const problem = startProblem(players, teams, s);
+    $('lobby-start').disabled = !!problem;
+    $('lobby-status').textContent = s.teams && !mine
+      ? 'Välj ett lag nedan eller skapa ett eget!'
+      : isHost ? problem || 'Starta när alla är med.' : 'Väntar på att värden startar spelet…';
     if (isHost) {
-      setSeg('lobby-set-seg', s.set);
+      setSeg('lobby-region-seg', regionOf(s.set));
+      fillSetSeg('lobby-set-seg', s.set);
+      setSeg('lobby-teams-seg', s.teams ? 'lag' : 'alla');
       setSeg('lobby-rounds-seg', String(s.rounds));
       setSeg('lobby-time-seg', String(s.time));
+      renderTeamCount();
     }
-    net.players = players;
     stopGame();
     game = onlineGame('Lämna rummet?');
     hud.show(false);
     show('screen-lobby');
+    setRegion(regionOf(s.set));
   }
 
-  function renderWaiting(players, locked) {
-    hud.info(`<div class="waiting">${players.filter((p) => p.connected !== false).map((p) => `
-      <span class="${locked.includes(p.id) ? 'locked' : ''}"><span class="dot" style="background:${p.color}"></span>${esc(p.name)}${locked.includes(p.id) ? ' ✓' : ''}</span>`).join('')}</div>`);
+  function renderTeamCount() {
+    const max = Math.max(2, Math.floor(net.players.length / MIN_TEAM));
+    net.teamCount = Math.min(max, Math.max(2, net.teamCount));
+    $('team-count').textContent = `${net.teamCount} lag`;
+    $('team-fewer').disabled = net.teamCount <= 2;
+    $('team-more').disabled = net.teamCount >= max;
+    $('team-shuffle').disabled = net.players.length < 2 * MIN_TEAM;
+    $('team-fill').disabled = !net.teams.length || net.players.every((p) => p.team);
+  }
+
+  // Varför spelet inte kan starta än, eller null om allt är klart
+  function startProblem(players, teams, s) {
+    if (players.length < 2) return 'Väntar på spelare… Dela koden eller länken!';
+    if (!s.teams) return null;
+    if (teams.length < 2) return `Det behövs minst två lag med minst ${MIN_TEAM} spelare i varje.`;
+    const small = teams.find((t) => players.filter((p) => p.team === t.id).length < MIN_TEAM);
+    if (small) return `${small.name} behöver minst ${MIN_TEAM} spelare.`;
+    const loose = players.filter((p) => !p.team).length;
+    return loose ? `${loose} spelare saknar lag.` : null;
+  }
+
+  function renderWaiting(locked) {
+    const active = net.players.filter((p) => p.connected !== false);
+    const done = active.filter((p) => locked.includes(p.id)).length;
+    // Namnbrickor för små grupper, annars bara en räknare
+    hud.info(active.length > 12
+      ? `<div class="waiting-count"><b>${done} av ${active.length}</b> har gissat</div>`
+      : `<div class="waiting">${active.map((p) => `
+      <span class="${locked.includes(p.id) ? 'locked' : ''}">${dot(p.color)}${esc(p.name)}${locked.includes(p.id) ? ' ✓' : ''}</span>`).join('')}</div>`);
+  }
+
+  // Egen poäng, eller lagets i lagläget
+  function myScore() {
+    const me = net.players.find((p) => p.id === net.myId);
+    const team = me && net.teams.find((t) => t.id === me.team);
+    return fmtPts(+(team || me || { total: 0 }).total);
   }
 
   function onRound(msg) {
+    net.players = msg.players;
+    net.teams = msg.teams;
+    // Kort nätglapp mitt i rundan: behåll nålen som redan är satt
+    if (net.inRound && net.round === msg.r) { renderWaiting(msg.locked || []); return; }
     stopGame();
     game = onlineGame('Lämna spelet?');
-    net.players = msg.players;
+    net.inRound = true;
     net.round = msg.r;
     net.locked = false;
     const me = msg.players.find((p) => p.id === net.myId);
+    const team = me && msg.teams.find((t) => t.id === me.team);
+    setRegion(regionOf(msg.set));
     show(null);
     hud.show(true);
     hud.bottom(true);
-    hud.set({ label: 'Var ligger', town: msg.town, round: `${msg.r + 1}/${msg.total}`, score: fmtPts(me ? me.total : 0) });
-    renderWaiting(msg.players, msg.locked || []);
+    hud.set({ label: team ? `${team.name}: var ligger` : 'Var ligger', town: msg.town, round: `${msg.r + 1}/${msg.total}`, score: myScore() });
+    renderWaiting(msg.locked || []);
     hud.action('Klicka på kartan', false, lockOnline);
-    fitSkane();
+    fitRegion();
     const pin = pinPlacer(me ? me.color : COLORS[0], () => { if (!net.locked) hud.action('Lås gissning', true); });
     net.getPin = pin.get;
     if ((msg.locked || []).includes(net.myId)) {
@@ -735,28 +871,41 @@
 
   function onReveal(msg) {
     if (!game) game = onlineGame('Lämna spelet?');
+    net.inRound = false;
     hud.stopTimer();
     onMapClick = null;
+    setRegion(regionOf(msg.set));
     show(null);
     hud.show(true);
     const me = msg.rows.find((r) => r.id === net.myId);
-    hud.set({ label: 'Rätt svar', town: msg.town.n, round: `${msg.r + 1}/${msg.total}`, score: fmtPts(me ? me.total : 0) });
-    hud.info(roundTable(msg.rows));
-    drawReveal(msg.town, msg.rows);
+    const team = msg.teamRows && me && msg.teamRows.find((r) => r.id === me.team);
+    hud.set({ label: 'Rätt svar', town: msg.town.n, round: `${msg.r + 1}/${msg.total}`, score: fmtPts(+(team || me || { total: 0 }).total) });
+    if (msg.teamRows) {
+      const best = msg.rows[0];
+      hud.info(roundTable(msg.teamRows, team && team.id) + `<div class="hint">${[
+        best && best.d != null && `Närmast: ${esc(best.name)}, ${fmtKm(+best.d)}`,
+        me && (me.d == null ? 'Du gissade inte' : `Du: ${fmtKm(+me.d)}, +${+me.pts} p`),
+      ].filter(Boolean).join(' · ')}</div>`);
+    } else hud.info(roundTable(msg.rows, net.myId));
     if (net.role === 'host') hud.action(msg.last ? 'Se resultat' : 'Nästa runda', true, msg.last ? hostFinal : hostNextRound);
     else hud.action(msg.last ? 'Väntar på slutresultatet…' : 'Väntar på värden…', false, null);
+    drawReveal(msg.town, msg.rows, net.myId);
   }
 
   function onFinal(msg) {
-    const rows = standings(msg.players);
+    net.inRound = false;
+    const me = msg.players.find((p) => p.id === net.myId);
+    const players = standings(msg.players, net.myId);
+    const rows = msg.settings.teams ? standings(msg.teams, me && me.team) : players;
     game = onlineGame(null);
+    setRegion(regionOf(msg.settings.set));
     showResults({
-      title: `${rows[0].name} vinner! 🏆`,
-      sub: settingsText(msg.settings),
+      title: winnerTitle(rows),
+      sub: settingsText(msg.settings) + (net.role === 'host' ? '' : ' · Värden kan starta en ny omgång.'),
       rows,
+      extra: msg.settings.teams ? players : null,
       again: net.role === 'host' ? hostBackToLobby : null,
     });
-    if (net.role !== 'host') $('results-sub').textContent += ' · Värden kan starta en ny omgång.';
   }
 
   // ----- värd -----
@@ -765,7 +914,8 @@
     const code = randCode();
     const self = {
       role: 'host', code, t: topics(code), myId: 'host', phase: 'lobby', clients: [], state: null,
-      settings: { set: settings.set, rounds: store.get('onlineRounds', 10), time: store.get('onlineTime', 15) },
+      players: [], teams: [], squads: [], teamCount: 2, lastTeam: {}, // squads: värdens egna lag, teams: det som visas
+      settings: { set: settings.set, rounds: store.get('onlineRounds', 10), time: store.get('onlineTime', 15), teams: false },
       all: [{ id: 'host', name, color: COLORS[0], total: 0, km: 0, guesses: 0, connected: true }],
     };
     net = self;
@@ -808,24 +958,77 @@
     hostBroadcastLobby();
   }
 
-  const publicPlayers = () => net.all.map(({ id, name, color, total, km, guesses, connected }) => ({ id, name, color, total, km, guesses, connected }));
+  // I lagläget har alla i laget samma färg
+  const publicPlayers = () => net.all.map(({ id, name, color, team, total, km, guesses, connected }) => {
+    const t = net.settings.teams && net.squads.find((x) => x.id === team);
+    return { id, name, color: t ? t.color : color, team: t ? team : null, total, km: +km.toFixed(1), guesses, connected };
+  });
+  const publicTeams = () => (net.settings.teams ? net.squads : []);
 
   // Det senaste läget sparas så att den som återansluter direkt hamnar rätt.
   function hostBroadcast(msg) {
-    if (['lobby', 'round', 'reveal', 'final'].includes(msg.t)) net.state = msg;
+    net.state = msg;
     publish(net.t.all, msg);
   }
+  const lobbyState = () => ({ t: 'lobby', players: publicPlayers(), teams: publicTeams(), settings: net.settings });
   function hostCurrentState() {
-    const st = net.state;
-    if (st && st.t === 'round') {
-      return { ...st, ms: Math.max(0, net.roundEnds - Date.now()), locked: Object.keys(net.guesses), players: publicPlayers() };
+    if (net.phase === 'lobby') return lobbyState();
+    if (net.phase === 'round') {
+      return { ...net.state, ms: Math.max(0, net.roundEnds - Date.now()), locked: Object.keys(net.guesses), players: publicPlayers() };
     }
-    return st;
+    return net.state;
   }
+  // Med upp till 100 spelare samlas ändringar ihop, i stället för att allt skickas till alla varje gång
   function hostBroadcastLobby() {
-    const players = publicPlayers();
-    hostBroadcast({ t: 'lobby', code: net.code, players, settings: net.settings });
-    renderLobby(players, net.settings);
+    renderLobby(lobbyState());
+    const self = net;
+    if (!self.lobbyTimer) {
+      self.lobbyTimer = setTimeout(() => {
+        self.lobbyTimer = null;
+        if (net === self && self.phase === 'lobby') publish(self.t.all, lobbyState());
+      }, 250);
+    }
+  }
+
+  // ----- lag (värden) -----
+  function hostNewTeam(name) {
+    const used = new Set(net.squads.map((t) => t.color));
+    let color;
+    for (let i = 0; !color; i++) if (!used.has(colorFor(i))) color = colorFor(i);
+    const team = { id: randId(), name, color, total: 0, km: 0, guesses: 0 };
+    net.squads.push(team);
+    return team;
+  }
+  function pruneTeams() {
+    net.squads = net.squads.filter((t) => net.all.some((p) => p.team === t.id));
+  }
+  function hostTeamMsg(id, msg) {
+    const p = net.all.find((x) => x.id === id);
+    if (!p || net.phase !== 'lobby' || !net.settings.teams) return;
+    if (msg.t === 'newteam') {
+      const name = cleanName(String(msg.name || ''));
+      if (!name) return;
+      // Finns laget redan går man med i det
+      const same = net.squads.find((t) => t.name.toLowerCase() === name.toLowerCase());
+      p.team = (same || hostNewTeam(name)).id;
+    } else {
+      p.team = net.squads.some((t) => t.id === msg.team) ? msg.team : null;
+    }
+    pruneTeams();
+    hostBroadcastLobby();
+  }
+  function hostShuffleTeams() {
+    net.squads = [];
+    const teams = Array.from({ length: net.teamCount }, (_, i) => hostNewTeam(`Lag ${i + 1}`));
+    shuffle(net.all).forEach((p, i) => { p.team = teams[i % teams.length].id; });
+    hostBroadcastLobby();
+  }
+  function hostFillTeams() {
+    const size = (t) => net.all.filter((p) => p.team === t.id).length;
+    for (const p of shuffle(net.all.filter((x) => !x.team))) {
+      p.team = net.squads.reduce((a, b) => (size(b) < size(a) ? b : a)).id;
+    }
+    hostBroadcastLobby();
   }
 
   function hostOnMsg(msg) {
@@ -840,28 +1043,33 @@
         if (!p.connected) {
           p.connected = true;
           toast(`${p.name} är tillbaka`);
-          if (net.phase === 'lobby') hostBroadcastLobby(); else if (net.phase === 'round') hostProgress();
+          if (net.phase === 'round') hostProgress();
         }
         return;
       }
       const reject = (reason) => publish(net.t.guest(id), { t: 'reject', reason });
       if (net.phase !== 'lobby') return reject('Spelet har redan börjat. Vänta tills omgången är slut.');
-      if (net.all.length >= MAX_PLAYERS) return reject('Rummet är fullt (max 10 spelare).');
+      if (net.all.length >= MAX_PLAYERS) return reject(`Rummet är fullt (max ${MAX_PLAYERS} spelare).`);
       let name = cleanName(String(msg.name || '')) || 'Spelare';
       const base = name;
       for (let n = 2; net.all.some((x) => x.name.toLowerCase() === name.toLowerCase()); n++) name = `${base.slice(0, 13)} ${n}`;
       const used = new Set(net.all.map((x) => x.color));
-      const color = COLORS.find((c) => !used.has(c)) || COLORS[net.all.length % COLORS.length];
-      net.all.push({ id, name, color, total: 0, km: 0, guesses: 0, connected: true, seen: Date.now() });
+      let color;
+      for (let i = 0; !color; i++) if (!used.has(colorFor(i))) color = colorFor(i);
+      // Den som tappade nätet i lobbyn hamnar i sitt gamla lag igen
+      const team = net.squads.some((t) => t.id === net.lastTeam[id]) ? net.lastTeam[id] : null;
+      net.all.push({ id, name, color, team, total: 0, km: 0, guesses: 0, connected: true, seen: Date.now() });
       hostBroadcastLobby();
-      publish(net.t.guest(id), { t: 'welcome', id, state: net.state });
-      toast(`${name} gick med`);
+      publish(net.t.guest(id), { t: 'welcome', id, state: hostCurrentState() });
+      if (net.all.length <= 12) toast(`${name} gick med`);
     } else if (!p) {
       publish(net.t.guest(id), { t: 'rejoin' });
     } else if (msg.t === 'ping') {
       if (!p.connected) publish(net.t.guest(id), { t: 'rejoin' });
     } else if (msg.t === 'guess') {
       hostGuess(id, msg);
+    } else if (msg.t === 'team' || msg.t === 'newteam') {
+      hostTeamMsg(id, msg);
     } else if (msg.t === 'leave') {
       hostDrop(id);
     }
@@ -872,7 +1080,9 @@
     if (!p || !p.connected) return;
     toast(`${p.name} tappade anslutningen`);
     if (net.phase === 'lobby') {
+      net.lastTeam[id] = p.team;
       net.all = net.all.filter((x) => x.id !== id);
+      pruneTeams();
       hostBroadcastLobby();
     } else {
       p.connected = false;
@@ -880,10 +1090,12 @@
     }
   }
 
+  const resetTotals = () => { for (const x of [...net.all, ...net.squads]) Object.assign(x, { total: 0, km: 0, guesses: 0 }); };
+
   function hostStart() {
-    if (net.all.length < 2) return;
+    if (startProblem(publicPlayers(), publicTeams(), net.settings)) return;
     net.towns = shuffle(townsFor(net.settings.set)).slice(0, net.settings.rounds);
-    for (const p of net.all) Object.assign(p, { total: 0, km: 0, guesses: 0 });
+    resetTotals();
     net.r = -1;
     hostNextRound();
   }
@@ -895,7 +1107,7 @@
     net.guesses = {};
     const ms = net.settings.time * 1000;
     net.roundEnds = Date.now() + ms;
-    const msg = { t: 'round', r: net.r, total: net.towns.length, town: net.towns[net.r].n, ms, players: publicPlayers() };
+    const msg = { t: 'round', r: net.r, total: net.towns.length, town: net.towns[net.r].n, ms, set: net.settings.set, players: publicPlayers(), teams: publicTeams() };
     hostBroadcast(msg);
     onRound(msg);
     clearTimeout(net.roundTimer);
@@ -911,12 +1123,30 @@
   }
 
   function hostProgress() {
-    const locked = Object.keys(net.guesses);
-    const players = publicPlayers();
-    publish(net.t.all, { t: 'progress', locked, players });
-    renderWaiting(players, locked);
-    const waiting = net.all.filter((p) => p.connected && !net.guesses[p.id]);
-    if (waiting.length === 0) hostEndRound();
+    net.players = publicPlayers();
+    renderWaiting(Object.keys(net.guesses));
+    if (net.all.every((p) => !p.connected || net.guesses[p.id])) { hostEndRound(); return; }
+    const self = net;
+    if (self.progressTimer) return;
+    self.progressTimer = setTimeout(() => {
+      self.progressTimer = null;
+      if (net !== self || self.phase !== 'round') return;
+      publish(self.t.all, { t: 'progress', r: self.r, locked: Object.keys(self.guesses), gone: self.all.filter((p) => !p.connected).map((p) => p.id) });
+    }, 500);
+  }
+
+  // Lagets poäng är snittet av medlemmarnas, så att stora och små lag har samma chans.
+  // Den som inte gissar drar ner snittet, men den som tappat nätet räknas inte.
+  function hostScoreTeams(rows) {
+    return net.squads.map((t) => {
+      const members = rows.filter((r) => r.team === t.id);
+      const guessed = members.filter((r) => r.d != null);
+      const pts = members.length ? Math.round(members.reduce((sum, r) => sum + r.pts, 0) / members.length) : 0;
+      const d = guessed.length ? guessed.reduce((sum, r) => sum + r.d, 0) / guessed.length : null;
+      t.total += pts;
+      if (d != null) { t.km += d; t.guesses++; }
+      return { id: t.id, name: t.name, color: t.color, members: members.length, d, pts, total: t.total };
+    }).sort((a, b) => b.pts - a.pts || (a.d ?? Infinity) - (b.d ?? Infinity));
   }
 
   function hostEndRound() {
@@ -924,24 +1154,25 @@
     clearTimeout(net.roundTimer);
     net.phase = 'reveal';
     const t = net.towns[net.r];
+    const look = Object.fromEntries(publicPlayers().map(({ id, name, color, team }) => [id, { id, name, color, team }]));
     const rows = net.all.filter((p) => p.connected || net.guesses[p.id]).map((p) => {
       const g = net.guesses[p.id];
       let d = null, pts = 0;
       if (g) {
         d = distanceKm(g.lat, g.lon, t.lat, t.lon);
-        pts = pointsFor(d);
+        pts = pointsFor(d, net.settings.set);
         p.total += pts; p.km += d; p.guesses++;
       }
-      return { id: p.id, name: p.name, color: p.color, lat: g ? g.lat : null, lon: g ? g.lon : null, d, pts, total: p.total };
+      return { ...look[p.id], lat: g ? +g.lat.toFixed(4) : null, lon: g ? +g.lon.toFixed(4) : null, d: g ? +d.toFixed(3) : null, pts, total: p.total };
     }).sort((a, b) => (a.d ?? Infinity) - (b.d ?? Infinity));
-    const msg = { t: 'reveal', r: net.r, total: net.towns.length, town: { n: t.n, lat: t.lat, lon: t.lon }, rows, last: net.r === net.towns.length - 1 };
+    const msg = { set: net.settings.set, teamRows: net.settings.teams ? hostScoreTeams(rows) : null, t: 'reveal', r: net.r, total: net.towns.length, town: { n: t.n, lat: t.lat, lon: t.lon }, rows, last: net.r === net.towns.length - 1 };
     hostBroadcast(msg);
     onReveal(msg);
   }
 
   function hostFinal() {
     net.phase = 'final';
-    const msg = { t: 'final', players: publicPlayers(), settings: net.settings };
+    const msg = { t: 'final', players: publicPlayers(), teams: publicTeams(), settings: net.settings };
     hostBroadcast(msg);
     onFinal(msg);
   }
@@ -949,7 +1180,8 @@
   function hostBackToLobby() {
     net.phase = 'lobby';
     net.all = net.all.filter((p) => p.connected);
-    for (const p of net.all) Object.assign(p, { total: 0, km: 0, guesses: 0 });
+    pruneTeams();
+    resetTotals();
     hostBroadcastLobby();
   }
 
@@ -957,7 +1189,7 @@
   async function joinRoom(code, name) {
     netCleanup();
     const id = randId();
-    const self = { role: 'guest', code, name, t: topics(code), myId: null, clients: [], players: [], lastHost: Date.now() };
+    const self = { role: 'guest', code, name, t: topics(code), myId: null, clients: [], players: [], teams: [], lastHost: Date.now() };
     net = self;
     const fail = (text) => {
       if (net !== self) return;
@@ -1040,7 +1272,7 @@
 
   function applyState(st) {
     if (!st) return;
-    if (st.t === 'lobby') renderLobby(st.players, st.settings);
+    if (st.t === 'lobby') renderLobby(st);
     else if (st.t === 'round') onRound(st);
     else if (st.t === 'reveal') onReveal(st);
     else if (st.t === 'final') onFinal(st);
@@ -1067,8 +1299,9 @@
         applyState(msg);
         break;
       case 'progress':
-        net.players = msg.players;
-        if (net.round !== undefined && !$('hud').classList.contains('hidden') && $('hud-label').textContent === 'Var ligger') renderWaiting(msg.players, msg.locked);
+        if (!net.inRound || msg.r !== net.round) break;
+        for (const p of net.players) p.connected = !msg.gone.includes(p.id);
+        renderWaiting(msg.locked);
         break;
     }
   }
@@ -1085,26 +1318,40 @@
       onPick(b.dataset.v);
     });
   }
-  function updateSetHint() {
-    const n = townsFor(settings.set).length;
-    $('set-hint').textContent = {
-      kommun: `${n} orter – centralorten i varje skånsk kommun. Bra start!`,
-      stor: `${n} orter – kommunhuvudorter plus orter med minst 2 000 invånare.`,
-      alla: `${n} orter – ända ner till byar med ett par hundra invånare. För riktiga skåningar.`,
-    }[settings.set];
+  function fillSetSeg(id, set) {
+    setHtml(id, REGIONS[regionOf(set)].sets.map((k) => `<button data-v="${k}">${SETS[k].short}</button>`).join(''));
+    setSeg(id, set);
   }
-
-  setSeg('set-seg', settings.set);
-  updateSetHint();
-  bindSeg('set-seg', (v) => { settings.set = v; store.set('set', v); updateSetHint(); });
+  // Varje region minns vilken nivå man valde senast
+  function setForRegion(name) {
+    const saved = store.get('set.' + name, null);
+    return REGIONS[name].sets.includes(saved) ? saved : REGIONS[name].sets[0];
+  }
+  function chooseSet(set) {
+    settings.set = set;
+    store.set('set', set);
+    store.set('set.' + regionOf(set), set);
+    const sverige = regionOf(set) === 'sverige';
+    setSeg('region-seg', regionOf(set));
+    fillSetSeg('set-seg', set);
+    $('set-hint').textContent = `${townsFor(set).length} orter – ${SETS[set].hint}`;
+    $('brand-sub').textContent = `Hörru, har du koll på ${sverige ? 'Sverige' : 'Skåne'}?`;
+    $('brand-flag').classList.toggle('sverige', sverige);
+    setRegion(regionOf(set));
+    fitRegion();
+  }
+  bindSeg('region-seg', (v) => chooseSet(setForRegion(v)));
+  bindSeg('set-seg', chooseSet);
   setSeg('local-rounds-seg', String(settings.localRounds));
   bindSeg('local-rounds-seg', (v) => { settings.localRounds = +v; store.set('localRounds', +v); });
-  bindSeg('lobby-set-seg', (v) => { if (net && net.role === 'host') { net.settings.set = v; hostBroadcastLobby(); } });
+  bindSeg('lobby-region-seg', (v) => { if (net && net.role === 'host') { net.settings.set = setForRegion(v); hostBroadcastLobby(); } });
+  bindSeg('lobby-set-seg', (v) => { if (net && net.role === 'host') { net.settings.set = v; store.set('set.' + regionOf(v), v); hostBroadcastLobby(); } });
+  bindSeg('lobby-teams-seg', (v) => { if (net && net.role === 'host') { net.settings.teams = v === 'lag'; hostBroadcastLobby(); } });
   bindSeg('lobby-rounds-seg', (v) => { if (net && net.role === 'host') { net.settings.rounds = +v; store.set('onlineRounds', +v); hostBroadcastLobby(); } });
   bindSeg('lobby-time-seg', (v) => { if (net && net.role === 'host') { net.settings.time = +v; store.set('onlineTime', +v); hostBroadcastLobby(); } });
 
   $('opt-tiles').checked = settings.tiles;
-  $('opt-tiles').addEventListener('change', (e) => { settings.tiles = e.target.checked; store.set('tiles', settings.tiles); applyTiles(); });
+  $('opt-tiles').addEventListener('change', (e) => { settings.tiles = e.target.checked; store.set('bakgrund', settings.tiles); applyTiles(); });
 
   $('go-find').addEventListener('click', startFind);
   $('go-guess').addEventListener('click', startGuess);
@@ -1152,6 +1399,28 @@
   $('join-code').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('join-name').focus(); });
   $('join-code').addEventListener('input', (e) => { e.target.value = e.target.value.toUpperCase().replace(/[^A-Z]/g, ''); });
 
+  // Lag i lobbyn: gäster ber värden, värden ändrar direkt
+  function teamRequest(msg) {
+    if (!net) return;
+    if (net.role === 'host') hostTeamMsg('host', msg); else publish(net.t.host, { ...msg, id: net.myId });
+  }
+  $('lobby-teams').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-team]');
+    if (b) teamRequest({ t: 'team', team: b.dataset.team || null });
+  });
+  function submitTeam() {
+    const name = cleanName($('team-name').value);
+    if (!name) { $('team-name').focus(); return; }
+    $('team-name').value = '';
+    teamRequest({ t: 'newteam', name });
+  }
+  $('team-add').addEventListener('click', submitTeam);
+  $('team-name').addEventListener('keydown', (e) => { if (e.key === 'Enter') submitTeam(); });
+  $('team-fewer').addEventListener('click', () => { if (net) { net.teamCount--; renderTeamCount(); } });
+  $('team-more').addEventListener('click', () => { if (net) { net.teamCount++; renderTeamCount(); } });
+  $('team-shuffle').addEventListener('click', () => { if (net && net.role === 'host') hostShuffleTeams(); });
+  $('team-fill').addEventListener('click', () => { if (net && net.role === 'host') hostFillTeams(); });
+
   $('lobby-start').addEventListener('click', () => { if (net && net.role === 'host') hostStart(); });
   $('lobby-leave').addEventListener('click', () => { netCleanup(); goHome(); });
   $('lobby-share').addEventListener('click', async () => {
@@ -1174,6 +1443,8 @@
       prompt('Kopiera länken:', url.toString());
     }
   });
+
+  chooseSet(settings.set);
 
   // Starta: öppna "gå med" direkt om länken har en rumskod
   const roomParam = (new URLSearchParams(location.search).get('rum') || '').toUpperCase();
