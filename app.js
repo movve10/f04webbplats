@@ -390,6 +390,7 @@
   function goHome() {
     stopGame();
     hud.show(false);
+    renderResume();
     show('screen-home');
     setRegion(regionOf(settings.set));
     fitRegion();
@@ -747,7 +748,8 @@
   })();
   const PING_MS = 5000;
   const GUEST_TIMEOUT_MS = 18000;
-  const HOST_TIMEOUT_MS = 45000;
+  const HOST_TIMEOUT_MS = 5 * 60000; // värden ska hinna öppna sidan igen om den råkat stängas
+  const HOST_QUIET_MS = 16000;
   const randCode = () => Array.from({ length: 4 }, () => CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)]).join('');
   const randId = () => Math.random().toString(36).slice(2, 10);
   const settingsText = (s) => [
@@ -796,9 +798,10 @@
     clearInterval(n.pinger);
     // Säg hejdå så att de andra inte behöver vänta på en timeout
     if (n.myId) {
-      if (n.role === 'host') publish(n.t.all, { t: 'bye' });
+      if (n.role === 'host') { publish(n.t.all, { t: 'bye' }); forgetHost(); }
       else publish(n.t.host, { t: 'leave', id: n.myId });
     }
+    if (n.unlock) n.unlock();
     const clients = n.clients;
     setTimeout(() => clients.forEach((c) => c.end(true)), 300);
     net = null;
@@ -835,7 +838,7 @@
   async function renderQr() {
     const code = net.code;
     try {
-      await (qrLoading = qrLoading || loadScript('vendor/qrcode.js?v=6'));
+      await (qrLoading = qrLoading || loadScript('vendor/qrcode.js?v=7'));
     } catch { qrLoading = null; return; }
     if (!net || net.code !== code) return;
     const qr = qrcode(0, 'M');
@@ -846,7 +849,7 @@
 
   function onlineGame(confirmText) {
     return {
-      confirmQuit: confirmText,
+      confirmQuit: confirmText && net && net.role === 'host' ? 'Avsluta spelet för alla?' : confirmText,
       onQuit: netCleanup,
       onResultsHome: netCleanup,
     };
@@ -956,7 +959,13 @@
     net.players = msg.players;
     net.teams = msg.teams;
     // Kort nätglapp mitt i rundan: behåll nålen som redan är satt
-    if (net.inRound && net.round === msg.r) { renderWaiting(msg.locked || []); return; }
+    if (net.inRound && net.round === msg.r) {
+      renderWaiting(msg.locked || []);
+      // Gissningen kan ha gått förlorad om värden var borta just då
+      if (net.sent && net.sent.r === msg.r && !(msg.locked || []).includes(net.myId)) publish(net.t.host, { ...net.sent, id: net.myId });
+      return;
+    }
+    net.sent = null;
     stopGame();
     game = onlineGame('Lämna spelet?');
     net.inRound = true;
@@ -989,6 +998,7 @@
       net.locked = true;
       onMapClick = null;
       hud.action('Väntar på de andra…', false);
+      if (net.role === 'host' && msg.ms == null) hud.action('Visa svaret nu', true, hostEndRound);
     }
     if (msg.ms == null) return;
     hud.startTimer(msg.ms, () => {
@@ -1021,7 +1031,7 @@
     // Utan tidsgräns måste värden kunna gå vidare om någon inte svarar
     if (net.role === 'host' && !net.settings.time) hud.action('Visa svaret nu', true, hostEndRound);
     const guess = { t: 'guess', r: net.round, lat: ll.lat, lon: ll.lng };
-    if (net.role === 'host') hostGuess('host', guess); else publish(net.t.host, { ...guess, id: net.myId });
+    if (net.role === 'host') hostGuess('host', guess); else { net.sent = guess; publish(net.t.host, { ...guess, id: net.myId }); }
   }
 
   function onReveal(msg) {
@@ -1098,34 +1108,46 @@
         quiz: quiz && { title: quiz.title, area: quiz.area, count: quiz.questions.length } },
       all: leader ? [] : [{ id: 'host', name, color: COLORS[0], total: 0, km: 0, guesses: 0, connected: true }],
     };
+    const ok = await hostConnect(self, $('host-go'), 'Skapar…', $('host-error'));
+    if (ok) hostBroadcastLobby();
+  }
+
+  // Ansluter värden och öppnar rummet. Används både för nya rum och för att fortsätta ett sparat.
+  async function hostConnect(self, button, busyText, errorEl) {
+    const buttonText = button.textContent;
+    const resetButton = () => { button.disabled = false; button.textContent = buttonText; };
+    const fail = (text) => {
+      if (self.unlock) self.unlock();
+      if (net === self) net = null;
+      resetButton();
+      errorEl.textContent = text;
+      errorEl.classList.remove('hidden');
+      return false;
+    };
     net = self;
-    const resetButton = () => { $('host-go').disabled = false; $('host-go').textContent = 'Skapa'; };
-    $('host-error').classList.add('hidden');
-    $('host-go').disabled = true;
-    $('host-go').textContent = 'Skapar…';
+    errorEl.classList.add('hidden');
+    button.disabled = true;
+    button.textContent = busyText;
+    if (!await lockRoom(self)) return fail('Spelet är redan öppet i en annan flik.');
 
     let failed = 0;
-    const ready = new Promise((resolve) => {
+    const ok = await new Promise((resolve) => {
       for (const url of BROKERS) {
         connectBroker(url, 'sk-host-' + randId()).then((client) => {
           if (net !== self) { client.end(true); return; }
           self.clients.push(client);
           client.subscribe(self.t.host, { qos: 1 });
-          listen(client, (topic, msg) => { if (net === self && topic === self.t.host) hostOnMsg(msg); });
+          listen(client, (topic, msg) => { if (net === self && self.open && topic === self.t.host) hostOnMsg(msg); });
           client.on('connect', () => { if (net === self) client.subscribe(self.t.host, { qos: 1 }); });
+          // En server som blir klar efter de andra: berätta läget för dem som väntar där
+          if (self.open && self.resumed) client.publish(self.t.all, JSON.stringify(hostCurrentState()), { qos: 1 });
           resolve(true);
         }, () => { if (++failed === BROKERS.length) resolve(false); });
       }
     });
-    const ok = await ready;
-    if (net !== self) return;
-    if (!ok) {
-      resetButton();
-      $('host-error').textContent = 'Kunde inte nå spelservern. Kolla internet och försök igen.';
-      $('host-error').classList.remove('hidden');
-      net = null;
-      return;
-    }
+    if (net !== self) { if (self.unlock) self.unlock(); resetButton(); return false; }
+    if (!ok) return fail('Kunde inte nå spelservern. Kolla internet och försök igen.');
+    self.open = true;
     self.pinger = setInterval(() => {
       if (net !== self) return;
       publish(self.t.all, { t: 'ping' });
@@ -1135,9 +1157,66 @@
       }
     }, PING_MS);
     resetButton();
-    document.body.classList.toggle('stage', leader);
+    document.body.classList.toggle('stage', self.leader);
     keepAwake();
-    hostBroadcastLobby();
+    return true;
+  }
+
+  // Samma rum får bara vara öppet i en flik. Låset släpps av webbläsaren om fliken stängs.
+  async function lockRoom(self) {
+    if (!navigator.locks) return true;
+    return new Promise((resolve) => {
+      navigator.locks.request('skanekoll.rum.' + self.code, { signal: AbortSignal.timeout(3000) }, () => {
+        resolve(true);
+        return new Promise((release) => { self.unlock = release; });
+      }).catch(() => resolve(false));
+    });
+  }
+
+  // ----- fortsätt spelet om värdens sida stängts -----
+  // Hela spelet sparas i webbläsaren vid varje ändring
+  const HOST_KEEP_MS = 12 * 3600000;
+  const HOST_FIELDS = ['code', 'quiz', 'leader', 'phase', 'squads', 'teamCount', 'lastTeam', 'settings', 'all', 'towns', 'area', 'r', 'guesses', 'roundEnds', 'state'];
+  function saveHost() {
+    if (!net || net.role !== 'host') return;
+    store.set('varden', { at: Date.now(), ...Object.fromEntries(HOST_FIELDS.map((k) => [k, net[k]])) });
+  }
+  const forgetHost = () => store.set('varden', null);
+  function savedHost() {
+    const h = store.get('varden', null);
+    return h && h.code && h.settings && Array.isArray(h.all) && Date.now() - h.at < HOST_KEEP_MS ? h : null;
+  }
+  function renderResume() {
+    const h = savedHost();
+    $('resume').classList.toggle('hidden', !h);
+    if (!h) return;
+    const players = h.all.filter((p) => p.id !== 'host').length;
+    const where = h.phase === 'lobby' ? 'inte startat' : h.phase === 'final' ? 'färdigspelat' : `${h.settings.quiz ? 'fråga' : 'runda'} ${h.r + 1} av ${h.towns.length}`;
+    $('resume-text').textContent = `${h.settings.quiz ? h.settings.quiz.title + ' · ' : ''}Rum ${h.code} · ${players} ${h.leader ? 'spelare' : 'andra spelare'} · ${where}`;
+    $('resume-error').classList.add('hidden');
+  }
+  async function resumeHost() {
+    const h = savedHost();
+    if (!h) { renderResume(); return; }
+    const { at, ...saved } = h;
+    const self = { ...saved, role: 'host', t: topics(h.code), myId: 'host', clients: [], players: [], teams: [], resumed: true };
+    if (!await hostConnect(self, $('resume-go'), 'Ansluter…', $('resume-error'))) return;
+    // Telefonerna får en stund på sig att höra av sig igen
+    for (const p of self.all) p.seen = Date.now();
+    if (self.phase === 'lobby') { hostBroadcastLobby(); return; }
+    if (self.phase === 'round') {
+      // Minst några sekunder, så att gissningar som gjordes under tiden hinner komma fram
+      if (self.settings.time) self.roundEnds = Math.max(self.roundEnds, Date.now() + 6000);
+      self.closed = false;
+      const msg = hostCurrentState();
+      publish(self.t.all, msg);
+      onRound(msg);
+      hostRoundTimer(msg.ms);
+      hostProgress();
+      return;
+    }
+    publish(self.t.all, self.state);
+    applyState(self.state);
   }
 
   // I lagläget har alla i laget samma färg
@@ -1151,6 +1230,7 @@
   function hostBroadcast(msg) {
     net.state = msg;
     publish(net.t.all, msg);
+    saveHost();
   }
   const lobbyState = () => ({ t: 'lobby', players: publicPlayers(), teams: publicTeams(), settings: net.settings });
   function hostCurrentState() {
@@ -1163,6 +1243,7 @@
   // Med upp till 100 spelare samlas ändringar ihop, i stället för att allt skickas till alla varje gång
   function hostBroadcastLobby() {
     renderLobby(lobbyState());
+    saveHost();
     const self = net;
     if (!self.lobbyTimer) {
       self.lobbyTimer = setTimeout(() => {
@@ -1296,6 +1377,10 @@
     const msg = { t: 'round', r: net.r, total: net.towns.length, ask: net.towns[net.r].ask, title: net.quiz && net.quiz.title, ms, area: net.area, players: publicPlayers(), teams: publicTeams() };
     hostBroadcast(msg);
     onRound(msg);
+    hostRoundTimer(ms);
+  }
+
+  function hostRoundTimer(ms) {
     clearTimeout(net.roundTimer);
     if (ms == null) return;
     net.roundTimer = setTimeout(() => {
@@ -1315,6 +1400,7 @@
 
   function hostProgress() {
     net.players = publicPlayers();
+    saveHost();
     renderWaiting(Object.keys(net.guesses));
     if (net.leader) leaderAction(net.sure);
     else if (net.all.every((p) => !p.connected || net.guesses[p.id])) { hostEndRound(); return; }
@@ -1459,7 +1545,12 @@
     self.pinger = setInterval(() => {
       if (net !== self || !client.connected) return;
       publish(self.t.host, { t: 'ping', id });
-      if (Date.now() - self.lastHost > HOST_TIMEOUT_MS) {
+      const quiet = Date.now() - self.lastHost;
+      if (quiet > HOST_QUIET_MS) {
+        self.hostGone = true;
+        toast('Värden är borta en stund. Stanna kvar, så fortsätter spelet strax…', PING_MS + 1000);
+      }
+      if (quiet > HOST_TIMEOUT_MS) {
         netCleanup();
         toast('Tappade kontakten med värden.', 4000);
         goHome();
@@ -1478,6 +1569,7 @@
 
   function guestOnMsg(msg) {
     net.lastHost = Date.now();
+    if (net.hostGone) { net.hostGone = false; toast('Värden är tillbaka!'); }
     switch (msg.t) {
       case 'welcome':
         applyState(msg.state);
@@ -1633,7 +1725,17 @@
   $('team-fill').addEventListener('click', () => { if (net && net.role === 'host') hostFillTeams(); });
 
   $('lobby-start').addEventListener('click', () => { if (net && net.role === 'host') hostStart(); });
-  $('lobby-leave').addEventListener('click', () => { netCleanup(); goHome(); });
+  $('lobby-leave').addEventListener('click', () => {
+    if (net && net.role === 'host' && net.all.some((p) => p.id !== 'host') && !confirm('Stänga rummet för alla?')) return;
+    netCleanup();
+    goHome();
+  });
+  $('resume-go').addEventListener('click', resumeHost);
+  $('resume-drop').addEventListener('click', () => {
+    if (!confirm('Avsluta spelet? Det går inte att fortsätta det sen.')) return;
+    forgetHost();
+    renderResume();
+  });
   async function shareLink(title, text, url) {
     if (navigator.share) {
       try { await navigator.share({ title, text, url }); return; } catch (err) { if (err.name === 'AbortError') return; }
@@ -1828,7 +1930,7 @@
   let placesLoading = null;
   const plain = (t) => t.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
   function loadPlaces() {
-    placesLoading = placesLoading || loadScript('data-platser.js?v=6').then(() => {
+    placesLoading = placesLoading || loadScript('data-platser.js?v=7').then(() => {
       let country = (cc) => cc;
       try { const names = new Intl.DisplayNames(['sv'], { type: 'region' }); country = (cc) => names.of(cc); } catch { /* visar landskoden */ }
       places = PLATSER.split('\n').map((line) => {
@@ -1904,6 +2006,7 @@
   });
 
   chooseSet(settings.set);
+  renderResume();
 
   // Starta: öppna "gå med" direkt om länken har en rumskod
   const roomParam = (new URLSearchParams(location.search).get('rum') || '').toUpperCase();

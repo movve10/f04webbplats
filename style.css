@@ -246,6 +246,9 @@ input[type=text]:focus, textarea:focus { outline: 2px solid var(--yellow); borde
   .grid2 { grid-template-columns: 1fr; }
 }
 
+#resume { background: #fff8d6; border: 1px solid var(--yellow); border-radius: 12px; padding: 12px; margin-bottom: 16px; }
+#resume .row { margin-top: 10px; }
+
 /* ---------- egna quiz ---------- */
 .mode.wide { width: 100%; }
 #quiz-list { display: flex; flex-direction: column; gap: 8px; margin-top: 16px; }
