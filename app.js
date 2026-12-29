@@ -5,6 +5,7 @@
   const COLORS = ['#c8102e', '#1f6feb', '#1f9d55', '#e8710a', '#8250df', '#0aa2b5', '#d63384', '#7a6400', '#3d3d3d', '#b35900'];
   const MAX_PLAYERS = 100;
   const MIN_TEAM = 2;
+  const MAX_NAME = 24;
   // De första färgerna är handplockade, resten sprids ut runt färgcirkeln
   const colorFor = (i) => COLORS[i] || `hsl(${Math.round(i * 137.5) % 360}, 65%, ${30 + (i % 3) * 8}%)`;
   const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
@@ -15,16 +16,28 @@
     'se-stora': { region: 'sverige', label: 'Stora städer i Sverige', short: 'Stora städer', filter: (t) => t.lvl === 1, hint: 'residensstäderna och andra stora städer. Bra start!' },
     'se-fler': { region: 'sverige', label: 'Fler städer i Sverige', short: 'Fler städer', filter: (t) => t.lvl <= 2, hint: 'från Ystad till Kiruna, utspritt över hela landet.' },
     'se-alla': { region: 'sverige', label: 'Alla kommuner i Sverige', short: 'Alla kommuner', filter: () => true, hint: 'centralorten i varje svensk kommun. Svårt!' },
+    'va-kanda': { region: 'varlden', label: 'Kända städer i världen', short: 'Kända städer', filter: (t) => t.known, hint: 'från New York till Sydney. Bra start!' },
+    'va-huvud': { region: 'varlden', label: 'Världens huvudstäder', short: 'Huvudstäder', filter: (t) => t.cap, hint: 'huvudstäderna i världens länder.' },
+    'va-alla': { region: 'varlden', label: 'Hela världen', short: 'Allihop', filter: () => true, hint: 'huvudstäder och kända städer. Svårt!' },
   };
   // scale: hur snabbt poängen sjunker med avståndet (km)
+  // detail: vid den zoomen är bakgrundskartan noggrannare än våra egna gränser, som då göms
   const REGIONS = {
     skane: {
       name: 'Skåne', towns: TOWNS, sets: ['kommun', 'stor', 'alla'], scale: 18,
-      bounds: L.latLngBounds([55.32, 12.42], [56.57, 14.62]), maxBounds: L.latLngBounds([53.9, 11.1], [57.32, 15.94]), minZoom: 7, revealZoom: 9,
+      bounds: L.latLngBounds([55.32, 12.42], [56.57, 14.62]), maxBounds: L.latLngBounds([53.9, 11.1], [57.32, 15.94]), minZoom: 7, revealZoom: 9, detail: 12,
     },
     sverige: {
-      name: 'Hela Sverige', towns: TOWNS_SE, sets: ['se-stora', 'se-fler', 'se-alla'], scale: 150,
-      bounds: L.latLngBounds([55.25, 10.9], [69.1, 24.2]), maxBounds: L.latLngBounds([28, -44], [80, 74]), minZoom: 3, revealZoom: 7,
+      name: 'Sverige', towns: TOWNS_SE, sets: ['se-stora', 'se-fler', 'se-alla'], scale: 150,
+      bounds: L.latLngBounds([55.25, 10.9], [69.1, 24.2]), maxBounds: L.latLngBounds([28, -44], [80, 74]), minZoom: 3, revealZoom: 7, detail: 10,
+    },
+    europa: {
+      name: 'Europa', scale: 500,
+      bounds: L.latLngBounds([35.5, -11], [70.5, 40]), minZoom: 0, revealZoom: 7, detail: 7,
+    },
+    varlden: {
+      name: 'Världen', towns: TOWNS_VARLDEN, sets: ['va-kanda', 'va-huvud', 'va-alla'], scale: 1500,
+      bounds: L.latLngBounds([-55, -125], [71, 155]), minZoom: 0, revealZoom: 6, detail: 7,
     },
   };
   const regionOf = (set) => SETS[set].region;
@@ -62,7 +75,7 @@
     const a = Math.sin(dLat / 2) ** 2 + Math.cos(lat1 * rad) * Math.cos(lat2 * rad) * Math.sin(dLon / 2) ** 2;
     return 2 * R * Math.asin(Math.sqrt(a));
   }
-  const pointsFor = (km, set) => Math.round(1000 * Math.exp(-km / REGIONS[regionOf(set)].scale));
+  const pointsFor = (km, area) => Math.round(1000 * Math.exp(-km / REGIONS[area].scale));
   function fmtKm(km) {
     if (km == null) return '–';
     if (km < 1) return Math.round(km * 1000) + ' m';
@@ -74,7 +87,7 @@
     return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
   }
   const dot = (color) => `<span class="dot" style="background:${esc(color)}"></span>`;
-  function cleanName(s) { return s.trim().replace(/\s+/g, ' ').slice(0, 16); }
+  function cleanName(s) { return s.trim().replace(/\s+/g, ' ').slice(0, MAX_NAME); }
 
   let toastTimer = null;
   function toast(text, ms = 2600) {
@@ -89,7 +102,8 @@
   const map = L.map('map', {
     zoomControl: false,
     zoomSnap: 0.25,
-    maxZoom: 13,
+    minZoom: 0,
+    maxZoom: 17,
     doubleClickZoom: false,
     maxBoundsViscosity: 0.8,
   });
@@ -106,16 +120,22 @@
       focus: L.geoJSON(GEO.sverige, { interactive: false }),
     },
   };
+  mapLayers.varlden = { others: L.featureGroup(), focus: L.geoJSON(GEO.varlden, { interactive: false }) };
+  mapLayers.europa = mapLayers.varlden;
+  // Bakgrundskartan kan inte visas så här utzoomad, då räcker våra egna länder
+  const WORLD_TILE_ZOOM = 5;
+  const isWorld = () => region === 'varlden' || region === 'europa';
   let region = null;
   const gameLayer = L.layerGroup().addTo(map);
 
   // Bakgrundskarta med vägar: OpenFreeMap (gratis vektorkarta utan API-nyckel) där alla
-  // ortnamn och etiketter tas bort så att man inte kan fuska. Den enkla kartan visas tills den har laddat.
+  // ortnamn och etiketter göms så att man inte kan fuska. Den enkla kartan visas tills den har laddat.
   // Går den inte att ladda (eller saknas WebGL) används Esris grå karta utan namn i stället.
   const OSM_ATTR = '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>';
   let baseLayer = null;
   let baseLoading = null;
   let baseReady = false;
+  let labels = false; // ortnamn på kartan, bara när man gör egna frågor
 
   function loadScript(src) {
     return new Promise((resolve, reject) => {
@@ -145,13 +165,13 @@
     const res = await fetch('https://tiles.openfreemap.org/styles/positron', { signal: abort.signal }).finally(() => clearTimeout(timer));
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const style = await res.json();
-    style.layers = style.layers.filter((l) => l.type !== 'symbol');
+    for (const l of style.layers) if (l.type === 'symbol') l.layout = { ...l.layout, visibility: 'none' };
     return L.maplibreGL({ style, attributionControl: { customAttribution: '<a href="https://openfreemap.org">OpenFreeMap</a> ' + OSM_ATTR } });
   }
   function rasterBase() {
     return L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}', {
       attribution: 'Bakgrund © Esri',
-      maxZoom: 16,
+      maxNativeZoom: 16,
     });
   }
   function getBaseLayer() {
@@ -168,21 +188,51 @@
 
   function styleMap() {
     const { others, focus } = mapLayers[region];
-    const tiles = settings.tiles && baseReady;
-    others.setStyle({ color: '#cbc4b4', weight: 1, fillColor: '#e2ddd0', fillOpacity: tiles ? 0.55 : 1 });
+    const world = isWorld();
+    const wanted = settings.tiles || labels;
+    const zoom = map.getZoom();
+    const tiles = wanted && baseReady && (!world || zoom >= WORLD_TILE_ZOOM);
+    const detail = tiles && (labels ? zoom >= 8 : zoom >= REGIONS[region].detail);
+    if (baseLayer && map.hasLayer(baseLayer)) baseLayer.getContainer().style.visibility = world && !tiles ? 'hidden' : '';
+    if (others.setStyle) others.setStyle({ color: '#cbc4b4', weight: 1, opacity: detail ? 0 : 1, fillColor: '#e2ddd0', fillOpacity: detail || labels ? 0 : tiles ? 0.55 : 1 });
+    if (world) {
+      focus.setStyle({ color: '#a89e88', weight: tiles ? 1 : 0.7, opacity: detail ? 0 : 1, fillColor: '#f6f1e4', fillOpacity: tiles ? 0 : 1 });
+      return;
+    }
     focus.setStyle(tiles
-      ? { color: '#c8102e', weight: region === 'skane' ? 2 : 1.2, fillOpacity: 0 }
-      : { color: '#8f8571', weight: region === 'skane' ? 1.5 : 1, fillColor: '#f6f1e4', fillOpacity: 1 });
+      ? { color: '#c8102e', weight: region === 'skane' ? 2 : 1.2, opacity: detail ? 0 : 1, fillOpacity: 0 }
+      : { color: '#8f8571', weight: region === 'skane' ? 1.5 : 1, opacity: 1, fillColor: '#f6f1e4', fillOpacity: 1 });
+  }
+  // Visar ortnamn på bakgrundskartan medan man placerar egna frågor
+  let labelLayer = null;
+  async function setLabels(on) {
+    if (labels === on) return;
+    labels = on;
+    applyTiles();
+    if (on) await getBaseLayer();
+    if (labels !== on || !baseLayer) return;
+    if (!baseLayer.getMaplibreMap) {
+      labelLayer = labelLayer || L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Reference/MapServer/tile/{z}/{y}/{x}', { maxNativeZoom: 16 });
+      if (on) labelLayer.addTo(map); else map.removeLayer(labelLayer);
+      return;
+    }
+    const gl = baseLayer.getMaplibreMap();
+    if (!gl) return;
+    const apply = () => {
+      if (!map.hasLayer(baseLayer)) return;
+      for (const l of gl.getStyle().layers) if (l.type === 'symbol') gl.setLayoutProperty(l.id, 'visibility', labels ? 'visible' : 'none');
+    };
+    if (gl.isStyleLoaded()) apply(); else gl.once('load', apply);
   }
   async function applyTiles() {
-    if (!settings.tiles) {
+    if (!settings.tiles && !labels) {
       if (baseLayer) map.removeLayer(baseLayer);
       baseReady = false;
       styleMap();
       return;
     }
     const layer = await getBaseLayer();
-    if (!settings.tiles || map.hasLayer(layer)) return;
+    if ((!settings.tiles && !labels) || map.hasLayer(layer)) { styleMap(); return; }
     layer.addTo(map);
     const ready = () => { if (map.hasLayer(layer)) { baseReady = true; styleMap(); } };
     if (layer.getMaplibreMap) layer.getMaplibreMap().once('load', ready); else layer.once('tileload', ready);
@@ -194,10 +244,10 @@
     region = name;
     const r = REGIONS[name];
     map.setMaxBounds(null);
-    map.setMinZoom(3);
+    map.setMinZoom(0);
     map.fitBounds(r.bounds, { animate: false });
     map.setMinZoom(r.minZoom);
-    map.setMaxBounds(r.maxBounds);
+    if (r.maxBounds) map.setMaxBounds(r.maxBounds);
     mapLayers[name].others.addTo(map).bringToBack();
     mapLayers[name].focus.addTo(map);
     styleMap();
@@ -206,7 +256,15 @@
   applyTiles();
 
   let onMapClick = null;
-  map.on('click', (e) => { if (onMapClick) onMapClick(e.latlng); });
+  map.on('click', (e) => { if (onMapClick) onMapClick(e.latlng.wrap()); });
+  map.on('zoomend', styleMap);
+  // Världskartan har inga hårda stopp (då går det inte att visa svaret ovanför rutan), men man ska hitta tillbaka
+  map.on('dragend', () => {
+    if (!isWorld()) return;
+    const c = map.getCenter();
+    const lat = Math.max(-75, Math.min(80, c.lat)), lng = Math.max(-179, Math.min(179, c.lng));
+    if (lat !== c.lat || lng !== c.lng) map.panTo([lat, lng]);
+  });
 
   function mapPadding() {
     const top = $('hud').classList.contains('hidden') ? 10 : document.querySelector('.hud-top').offsetHeight + 12;
@@ -218,9 +276,9 @@
     map.invalidateSize();
     map.fitBounds(REGIONS[region].bounds, { ...mapPadding(), animate: false });
   }
-  function fitPoints(latlngs) {
+  function fitPoints(latlngs, maxZoom = REGIONS[region].revealZoom) {
     map.invalidateSize();
-    map.flyToBounds(L.latLngBounds(latlngs).pad(0.25), { ...mapPadding(), maxZoom: REGIONS[region].revealZoom, duration: 0.6 });
+    map.flyToBounds(L.latLngBounds(latlngs).pad(0.25), { ...mapPadding(), maxZoom, duration: 0.6 });
   }
 
   function answerMarker(town) {
@@ -257,11 +315,14 @@
     measure() {
       document.documentElement.style.setProperty('--hud-h', document.querySelector('.hud-top').offsetHeight + 'px');
     },
-    set({ label, town, round, score }) {
+    // long: egna frågor får ta flera rader
+    set({ label, town, round, score, long = false }) {
+      if (town !== undefined) $('hud-town').classList.toggle('long', long);
       if (label !== undefined) $('hud-label').textContent = label;
       if (town !== undefined) $('hud-town').textContent = town;
       if (round !== undefined) $('hud-round').textContent = round;
       if (score !== undefined) $('hud-score').textContent = score;
+      this.measure();
     },
     msgTimer: null,
     msg(text, cls = '', ms = 1600) {
@@ -335,6 +396,7 @@
   }
 
   $('hud-quit').addEventListener('click', () => {
+    if (game && game.quitTo) { game.quitTo(); return; }
     if (game && game.confirmQuit && !confirm(game.confirmQuit)) return;
     if (game && game.onQuit) game.onQuit();
     goHome();
@@ -373,8 +435,7 @@
 
   // Visar de bästa raderna, plus den egna om den hamnar längre ner
   const TABLE_ROWS = 6;
-  function roundTable(rows, meId) {
-    const best = rows.find((r) => r.d != null);
+  function roundTable(rows, meId, best = rows.find((r) => r.d != null)) {
     const many = rows.length > TABLE_ROWS;
     const shown = rows.map((r, i) => ({ ...r, i })).filter((r) => r.i < TABLE_ROWS || (meId && r.id === meId));
     return `<table class="round-table">${shown.map((r) => `
@@ -484,6 +545,16 @@
     }
   }
 
+  // ---------- gemensamt: rundor ----------
+  // En runda är antingen en ort eller en egen fråga: vad som frågas, var svaret är och ev. kommentar
+  const QUIZ_ZOOM = 14;
+  function makeRounds(set, quiz, count) {
+    if (quiz) return quiz.questions.map((q) => ({ ask: q.q, n: q.place || 'Här!', lat: q.lat, lon: q.lon, note: q.note }));
+    return shuffle(townsFor(set)).slice(0, count).map((t) => ({ ask: t.n, n: t.n, lat: t.lat, lon: t.lon }));
+  }
+  const areaFor = (set, quiz) => (quiz ? quiz.area : regionOf(set));
+  const noteHtml = (note) => (note ? `<div class="note">${esc(note)}</div>` : '');
+
   // ---------- gemensamt: placera en gissning ----------
   function pinPlacer(color, onChange) {
     let pin = null;
@@ -495,10 +566,12 @@
   }
 
   // ---------- Öva: Gissa var ----------
-  function startGuess() {
+  function startGuess(quiz) {
     stopGame();
-    const rounds = 10;
-    const towns = shuffle(townsFor(settings.set)).slice(0, rounds);
+    const area = areaFor(settings.set, quiz);
+    const towns = makeRounds(settings.set, quiz, 10);
+    const rounds = towns.length;
+    setRegion(area);
     const g = { r: -1, total: 0, km: 0, rows: [] };
     game = g;
     g.confirmQuit = 'Avsluta övningen?';
@@ -512,7 +585,7 @@
       if (g.r >= towns.length) return finish();
       const t = towns[g.r];
       gameLayer.clearLayers();
-      hud.set({ label: 'Var ligger', town: t.n, round: `${g.r + 1}/${towns.length}`, score: fmtPts(g.total) });
+      hud.set({ label: quiz ? quiz.title : 'Var ligger', town: t.ask, long: !!quiz, round: `${g.r + 1}/${towns.length}`, score: fmtPts(g.total) });
       hud.info('');
       hud.action('Klicka på kartan', false, lock);
       fitRegion();
@@ -524,31 +597,34 @@
       if (!ll) return;
       onMapClick = null;
       const d = distanceKm(ll.lat, ll.lng, t.lat, t.lon);
-      const pts = pointsFor(d, settings.set);
+      const pts = pointsFor(d, area);
       g.total += pts;
       g.km += d;
       g.rows.push({ t, d, pts });
       guessLine(ll, [t.lat, t.lon], '#1f6feb').addTo(gameLayer);
       answerMarker(t).addTo(gameLayer);
       hud.set({ score: fmtPts(g.total) });
-      hud.info(`<div class="big">${fmtKm(d)} bort</div>+${pts} poäng`);
+      hud.info(`<div class="big">${fmtKm(d)} bort</div>+${pts} poäng${noteHtml(t.note)}`);
       hud.action(g.r === towns.length - 1 ? 'Se resultat' : 'Nästa', true, next);
-      fitPoints([ll, [t.lat, t.lon]]);
+      fitPoints([ll, [t.lat, t.lon]], quiz ? QUIZ_ZOOM : undefined);
     }
     function finish() {
       showResults({
         title: fmtPts(g.total),
         sub: `av max ${fmtPts(rounds * 1000)} · snittavstånd ${fmtKm(g.km / rounds)}`,
         rows: g.rows.map((r, i) => ({ pos: i + 1, name: r.t.n, value: fmtKm(r.d), detail: `+${r.pts} p` })),
-        again: startGuess,
+        again: () => startGuess(quiz),
       });
     }
   }
 
   // ---------- Tävla: samma enhet ----------
-  const local = { players: store.get('localPlayers', []).slice(0, MAX_PLAYERS) };
+  const local = { quiz: null, players: store.get('localPlayers', []).slice(0, MAX_PLAYERS) };
 
   function renderLocalSetup() {
+    $('local-quiz').textContent = local.quiz ? `${local.quiz.title} · ${local.quiz.questions.length} frågor` : '';
+    $('local-quiz').classList.toggle('hidden', !local.quiz);
+    $('local-rounds').classList.toggle('hidden', !!local.quiz);
     $('local-players').innerHTML = local.players.map((p, i) => `
       <div class="p">${dot(colorFor(i))}${esc(p)}
       <button class="rm" data-i="${i}" aria-label="Ta bort">✕</button></div>`).join('');
@@ -578,7 +654,10 @@
 
   function startLocal() {
     stopGame();
-    const towns = shuffle(townsFor(settings.set)).slice(0, settings.localRounds);
+    const quiz = local.quiz;
+    const area = areaFor(settings.set, quiz);
+    const towns = makeRounds(settings.set, quiz, settings.localRounds);
+    setRegion(area);
     const players = local.players.map((name, i) => ({ name, color: colorFor(i), total: 0, km: 0, guesses: 0 }));
     const g = { r: -1, turn: 0, guesses: [] };
     game = g;
@@ -605,7 +684,7 @@
         show(null);
         hud.show(true);
         hud.bottom(true);
-        hud.set({ label: `${p.name}, var ligger`, town: towns[g.r].n, round: `${g.r + 1}/${towns.length}`, score: fmtPts(p.total) });
+        hud.set({ label: quiz ? p.name : `${p.name}, var ligger`, town: towns[g.r].ask, long: !!quiz, round: `${g.r + 1}/${towns.length}`, score: fmtPts(p.total) });
         hud.info('');
         hud.action('Klicka på kartan', false, lock);
         fitRegion();
@@ -626,22 +705,22 @@
       const rows = players.map((p, i) => {
         const ll = g.guesses[i];
         const d = distanceKm(ll.lat, ll.lng, t.lat, t.lon);
-        const pts = pointsFor(d, settings.set);
+        const pts = pointsFor(d, area);
         p.total += pts; p.km += d; p.guesses++;
         return { name: p.name, color: p.color, lat: ll.lat, lon: ll.lng, d, pts, total: p.total };
       }).sort((a, b) => a.d - b.d);
       hud.set({ label: 'Rätt svar', town: t.n, score: '' });
-      hud.info(roundTable(rows));
-      drawReveal(t, rows);
+      hud.info(roundTable(rows) + noteHtml(t.note));
+      drawReveal(t, rows, null, !!quiz);
       hud.action(g.r === towns.length - 1 ? 'Se resultat' : 'Nästa runda', true, nextRound);
     }
     function finish() {
       const rows = standings(players);
-      showResults({ title: winnerTitle(rows), sub: `${towns.length} rundor · ${SETS[settings.set].label}`, rows, again: startLocal });
+      showResults({ title: winnerTitle(rows), sub: quiz ? quiz.title : `${towns.length} rundor · ${SETS[settings.set].label}`, rows, again: startLocal });
     }
   }
 
-  function drawReveal(town, rows, meId) {
+  function drawReveal(town, rows, meId, isQuiz) {
     gameLayer.clearLayers();
     const pts = [[town.lat, town.lon]];
     const guessed = rows.filter((r) => r.lat != null);
@@ -654,7 +733,7 @@
     });
     answerMarker(town).addTo(gameLayer);
     hud.bottom(true);
-    fitPoints(pts);
+    fitPoints(pts, isQuiz ? QUIZ_ZOOM : undefined);
   }
 
   // ---------- Tävla online ----------
@@ -671,9 +750,13 @@
   const HOST_TIMEOUT_MS = 45000;
   const randCode = () => Array.from({ length: 4 }, () => CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)]).join('');
   const randId = () => Math.random().toString(36).slice(2, 10);
-  const settingsText = (s) => `${SETS[s.set].label} · ${s.rounds} rundor · ${s.time} s per runda${s.teams ? ' · lag' : ''}`;
+  const settingsText = (s) => [
+    ...(s.quiz ? [s.quiz.title, `${s.quiz.count} frågor`] : [SETS[s.set].label, `${s.rounds} rundor`]),
+    s.time ? `${s.time} s per ${s.quiz ? 'fråga' : 'runda'}` : 'ingen tidsgräns',
+    ...(s.teams ? ['lag'] : []),
+  ].join(' · ');
   const topics = (code) => {
-    const base = `skanekoll/v3/${code}`;
+    const base = `skanekoll/v4/${code}`;
     return { host: `${base}/h`, all: `${base}/a`, guest: (id) => `${base}/g/${id}` };
   };
 
@@ -719,6 +802,46 @@
     const clients = n.clients;
     setTimeout(() => clients.forEach((c) => c.end(true)), 300);
     net = null;
+    document.body.classList.remove('stage');
+    keepAwake();
+  }
+
+  // Låt inte skärmen släckas mitt i ett spel – då tappar mobilen anslutningen
+  let wakeLock = null;
+  async function keepAwake() {
+    try {
+      if (net && document.visibilityState === 'visible') {
+        const lock = await navigator.wakeLock.request('screen');
+        if (wakeLock) wakeLock.release();
+        wakeLock = lock;
+        if (!net) keepAwake();
+      } else if (!net && wakeLock) { const old = wakeLock; wakeLock = null; await old.release(); }
+    } catch { /* stöds inte överallt */ }
+  }
+  document.addEventListener('visibilitychange', () => { if (net) keepAwake(); });
+  // Rummet finns bara på värdens enhet, så varna innan sidan stängs eller laddas om
+  window.addEventListener('beforeunload', (e) => { if (net && net.role === 'host') { e.preventDefault(); e.returnValue = ''; } });
+
+  function joinUrl() {
+    const url = new URL(location.href);
+    url.search = '';
+    url.hash = '';
+    url.searchParams.set('rum', net.code);
+    const custom = new URLSearchParams(location.search).get('mqtt');
+    if (custom) url.searchParams.set('mqtt', custom);
+    return url.toString();
+  }
+  let qrLoading = null;
+  async function renderQr() {
+    const code = net.code;
+    try {
+      await (qrLoading = qrLoading || loadScript('vendor/qrcode.js?v=6'));
+    } catch { qrLoading = null; return; }
+    if (!net || net.code !== code) return;
+    const qr = qrcode(0, 'M');
+    qr.addData(joinUrl());
+    qr.make();
+    setHtml('lobby-qr', qr.createSvgTag({ cellSize: 4, margin: 8, scalable: true }));
   }
 
   function onlineGame(confirmText) {
@@ -744,7 +867,15 @@
     net.inRound = false;
     const loose = s.teams ? players.filter((p) => !p.team) : players;
     const mine = (players.find((p) => p.id === net.myId) || {}).team;
+    const leader = isHost && s.leader;
     $('lobby-code').textContent = net.code;
+    $('lobby-title').textContent = s.quiz ? s.quiz.title : '';
+    $('lobby-title').classList.toggle('hidden', !s.quiz);
+    $('lobby-invite').classList.toggle('hidden', !isHost);
+    if (isHost) renderQr();
+    $('lobby-newteam').classList.toggle('hidden', leader);
+    $('lobby-orter').classList.toggle('hidden', !!s.quiz);
+    $('lobby-rounds').classList.toggle('hidden', !!s.quiz);
     $('lobby-count').textContent = `(${players.length}/${MAX_PLAYERS})`;
     $('lobby-teambox').classList.toggle('hidden', !s.teams);
     $('lobby-teamhost').classList.toggle('hidden', !isHost);
@@ -753,7 +884,7 @@
       return `<div class="team${t.id === mine ? ' mine' : ''}" style="border-left-color:${esc(t.color)}">
         <div class="team-info"><b>${esc(t.name)}</b> <span class="muted">${members.length} st${members.length < MIN_TEAM ? ` – minst ${MIN_TEAM} behövs` : ''}</span>
         <div class="team-members">${members.map((p) => esc(p.name) + (tagFor(p) ? ` (${tagFor(p)})` : '')).join(', ')}</div></div>
-        <button class="btn small" data-team="${t.id === mine ? '' : esc(t.id)}">${t.id === mine ? 'Lämna' : 'Gå med'}</button></div>`;
+        ${leader ? '' : `<button class="btn small" data-team="${t.id === mine ? '' : esc(t.id)}">${t.id === mine ? 'Lämna' : 'Gå med'}</button>`}</div>`;
     }).join(''));
     $('lobby-loose-title').classList.toggle('hidden', !s.teams || !loose.length);
     $('lobby-loose-title').textContent = `Utan lag (${loose.length})`;
@@ -765,7 +896,7 @@
     $('lobby-start').classList.toggle('hidden', !isHost);
     const problem = startProblem(players, teams, s);
     $('lobby-start').disabled = !!problem;
-    $('lobby-status').textContent = s.teams && !mine
+    $('lobby-status').textContent = s.teams && !mine && !leader
       ? 'Välj ett lag nedan eller skapa ett eget!'
       : isHost ? problem || 'Starta när alla är med.' : 'Väntar på att värden startar spelet…';
     if (isHost) {
@@ -780,7 +911,7 @@
     game = onlineGame('Lämna rummet?');
     hud.show(false);
     show('screen-lobby');
-    setRegion(regionOf(s.set));
+    setRegion(areaFor(s.set, s.quiz));
   }
 
   function renderTeamCount() {
@@ -795,7 +926,7 @@
 
   // Varför spelet inte kan starta än, eller null om allt är klart
   function startProblem(players, teams, s) {
-    if (players.length < 2) return 'Väntar på spelare… Dela koden eller länken!';
+    if (players.length < (s.leader ? 1 : 2)) return 'Väntar på spelare… Dela koden eller länken!';
     if (!s.teams) return null;
     if (teams.length < 2) return `Det behövs minst två lag med minst ${MIN_TEAM} spelare i varje.`;
     const small = teams.find((t) => players.filter((p) => p.team === t.id).length < MIN_TEAM);
@@ -833,12 +964,23 @@
     net.locked = false;
     const me = msg.players.find((p) => p.id === net.myId);
     const team = me && msg.teams.find((t) => t.id === me.team);
-    setRegion(regionOf(msg.set));
+    setRegion(msg.area);
     show(null);
     hud.show(true);
     hud.bottom(true);
-    hud.set({ label: team ? `${team.name}: var ligger` : 'Var ligger', town: msg.town, round: `${msg.r + 1}/${msg.total}`, score: myScore() });
+    hud.set({
+      label: msg.title ? (team ? `${team.name} · ${msg.title}` : msg.title) : team ? `${team.name}: var ligger` : 'Var ligger',
+      town: msg.ask, long: !!msg.title, round: `${msg.r + 1}/${msg.total}`, score: net.leader ? '' : myScore(),
+    });
     renderWaiting(msg.locked || []);
+    if (net.leader) {
+      // Spelledaren gissar inte utan bestämmer när svaret ska visas
+      net.locked = true;
+      leaderAction();
+      fitRegion();
+      if (msg.ms != null) hud.startTimer(msg.ms, () => {});
+      return;
+    }
     hud.action('Klicka på kartan', false, lockOnline);
     fitRegion();
     const pin = pinPlacer(me ? me.color : COLORS[0], () => { if (!net.locked) hud.action('Lås gissning', true); });
@@ -848,6 +990,7 @@
       onMapClick = null;
       hud.action('Väntar på de andra…', false);
     }
+    if (msg.ms == null) return;
     hud.startTimer(msg.ms, () => {
       if (!net || net.locked) return;
       if (pin.get()) lockOnline(); else {
@@ -858,6 +1001,16 @@
     });
   }
 
+  // Knappen hos spelledaren. Har inte alla gissat krävs ett tryck till.
+  function leaderAction(sure) {
+    const left = net.all.filter((p) => p.connected && !net.guesses[p.id]).length;
+    const ready = !left || net.closed;
+    const text = !left ? 'Alla har gissat – visa svaret' : net.closed ? 'Tiden är ute – visa svaret'
+      : sure ? `Säker? ${left} har inte gissat än` : 'Visa svaret';
+    net.sure = !!sure && !ready;
+    hud.action(text, true, () => { if (ready || net.sure) hostEndRound(); else leaderAction(true); });
+  }
+
   function lockOnline() {
     if (!net || net.locked) return;
     const ll = net.getPin();
@@ -865,6 +1018,8 @@
     net.locked = true;
     onMapClick = null;
     hud.action('Väntar på de andra…', false);
+    // Utan tidsgräns måste värden kunna gå vidare om någon inte svarar
+    if (net.role === 'host' && !net.settings.time) hud.action('Visa svaret nu', true, hostEndRound);
     const guess = { t: 'guess', r: net.round, lat: ll.lat, lon: ll.lng };
     if (net.role === 'host') hostGuess('host', guess); else publish(net.t.host, { ...guess, id: net.myId });
   }
@@ -874,23 +1029,46 @@
     net.inRound = false;
     hud.stopTimer();
     onMapClick = null;
-    setRegion(regionOf(msg.set));
+    setRegion(msg.area);
     show(null);
     hud.show(true);
     const me = msg.rows.find((r) => r.id === net.myId);
     const team = msg.teamRows && me && msg.teamRows.find((r) => r.id === me.team);
-    hud.set({ label: 'Rätt svar', town: msg.town.n, round: `${msg.r + 1}/${msg.total}`, score: fmtPts(+(team || me || { total: 0 }).total) });
-    if (msg.teamRows) {
-      const best = msg.rows[0];
-      hud.info(roundTable(msg.teamRows, team && team.id) + `<div class="hint">${[
-        best && best.d != null && `Närmast: ${esc(best.name)}, ${fmtKm(+best.d)}`,
-        me && (me.d == null ? 'Du gissade inte' : `Du: ${fmtKm(+me.d)}, +${+me.pts} p`),
-      ].filter(Boolean).join(' · ')}</div>`);
-    } else hud.info(roundTable(msg.rows, net.myId));
-    if (net.role === 'host') hud.action(msg.last ? 'Se resultat' : 'Nästa runda', true, msg.last ? hostFinal : hostNextRound);
-    else hud.action(msg.last ? 'Väntar på slutresultatet…' : 'Väntar på värden…', false, null);
-    drawReveal(msg.town, msg.rows, net.myId);
+    hud.set({
+      label: msg.title ? msg.ask : 'Rätt svar', town: msg.town.n, long: !!msg.title, round: `${msg.r + 1}/${msg.total}`,
+      score: net.leader ? '' : fmtPts(+(team || me || { total: 0 }).total),
+    });
+    net.reveal = msg;
+    renderRevealInfo(false);
+    if (net.role === 'host') {
+      // Kort paus så att ett dubbeltryck inte hoppar över svaret
+      const next = msg.title ? 'Nästa fråga' : 'Nästa runda';
+      hud.action(msg.last ? 'Se resultat' : next, false, msg.last ? hostFinal : hostNextRound);
+      setTimeout(() => { if (net && net.reveal === msg && net.phase === 'reveal') hud.action(msg.last ? 'Se resultat' : next, true); }, 700);
+    } else hud.action(msg.last ? 'Väntar på slutresultatet…' : 'Väntar på värden…', false, null);
+    drawReveal(msg.town, msg.rows, net.myId, !!msg.title);
   }
+  // Rundans resultat, eller ställningen totalt
+  function renderRevealInfo(totals) {
+    const msg = net.reveal;
+    const me = msg.rows.find((r) => r.id === net.myId);
+    const list = msg.teamRows || msg.rows;
+    const mine = msg.teamRows ? me && me.team : net.myId;
+    const sorted = totals ? list.slice().sort((a, b) => b.total - a.total) : list;
+    const best = msg.rows[0];
+    const hint = msg.teamRows && !totals ? [
+      best && best.d != null && `Närmast: ${esc(best.name)}, ${fmtKm(+best.d)}`,
+      me && (me.d == null ? 'Du gissade inte' : `Du: ${fmtKm(+me.d)}, +${+me.pts} p`),
+    ].filter(Boolean).join(' · ') : '';
+    hud.info((totals ? '' : noteHtml(msg.note))
+      + roundTable(sorted, mine, totals ? sorted[0] : undefined)
+      + (hint ? `<div class="hint">${hint}</div>` : '')
+      + (msg.r > 0 ? `<button class="link" data-totals="${totals ? '' : '1'}">${totals ? 'Visa den här frågan' : 'Visa ställningen'}</button>` : ''));
+  }
+  $('hud-info').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-totals]');
+    if (b && net && net.reveal) renderRevealInfo(!!b.dataset.totals);
+  });
 
   function onFinal(msg) {
     net.inRound = false;
@@ -898,7 +1076,7 @@
     const players = standings(msg.players, net.myId);
     const rows = msg.settings.teams ? standings(msg.teams, me && me.team) : players;
     game = onlineGame(null);
-    setRegion(regionOf(msg.settings.set));
+    setRegion(areaFor(msg.settings.set, msg.settings.quiz));
     showResults({
       title: winnerTitle(rows),
       sub: settingsText(msg.settings) + (net.role === 'host' ? '' : ' · Värden kan starta en ny omgång.'),
@@ -909,14 +1087,16 @@
   }
 
   // ----- värd -----
-  async function hostCreate(name) {
+  // quiz: eget quiz i stället för orter. leader: värden är spelledare och gissar inte själv.
+  async function hostCreate(name, { quiz = null, leader = false } = {}) {
     netCleanup();
     const code = randCode();
     const self = {
-      role: 'host', code, t: topics(code), myId: 'host', phase: 'lobby', clients: [], state: null,
+      quiz, leader, role: 'host', code, t: topics(code), myId: 'host', phase: 'lobby', clients: [], state: null,
       players: [], teams: [], squads: [], teamCount: 2, lastTeam: {}, // squads: värdens egna lag, teams: det som visas
-      settings: { set: settings.set, rounds: store.get('onlineRounds', 10), time: store.get('onlineTime', 15), teams: false },
-      all: [{ id: 'host', name, color: COLORS[0], total: 0, km: 0, guesses: 0, connected: true }],
+      settings: { set: settings.set, rounds: store.get('onlineRounds', 10), time: quiz ? store.get('quizTime', 30) : store.get('onlineTime', 15), teams: false, leader,
+        quiz: quiz && { title: quiz.title, area: quiz.area, count: quiz.questions.length } },
+      all: leader ? [] : [{ id: 'host', name, color: COLORS[0], total: 0, km: 0, guesses: 0, connected: true }],
     };
     net = self;
     const resetButton = () => { $('host-go').disabled = false; $('host-go').textContent = 'Skapa'; };
@@ -955,6 +1135,8 @@
       }
     }, PING_MS);
     resetButton();
+    document.body.classList.toggle('stage', leader);
+    keepAwake();
     hostBroadcastLobby();
   }
 
@@ -974,7 +1156,7 @@
   function hostCurrentState() {
     if (net.phase === 'lobby') return lobbyState();
     if (net.phase === 'round') {
-      return { ...net.state, ms: Math.max(0, net.roundEnds - Date.now()), locked: Object.keys(net.guesses), players: publicPlayers() };
+      return { ...net.state, ms: net.settings.time ? Math.max(0, net.roundEnds - Date.now()) : null, locked: Object.keys(net.guesses), players: publicPlayers() };
     }
     return net.state;
   }
@@ -1023,11 +1205,12 @@
     shuffle(net.all).forEach((p, i) => { p.team = teams[i % teams.length].id; });
     hostBroadcastLobby();
   }
-  function hostFillTeams() {
+  function smallestSquad() {
     const size = (t) => net.all.filter((p) => p.team === t.id).length;
-    for (const p of shuffle(net.all.filter((x) => !x.team))) {
-      p.team = net.squads.reduce((a, b) => (size(b) < size(a) ? b : a)).id;
-    }
+    return net.squads.reduce((a, b) => (size(b) < size(a) ? b : a));
+  }
+  function hostFillTeams() {
+    for (const p of shuffle(net.all.filter((x) => !x.team))) p.team = smallestSquad().id;
     hostBroadcastLobby();
   }
 
@@ -1048,18 +1231,19 @@
         return;
       }
       const reject = (reason) => publish(net.t.guest(id), { t: 'reject', reason });
-      if (net.phase !== 'lobby') return reject('Spelet har redan börjat. Vänta tills omgången är slut.');
       if (net.all.length >= MAX_PLAYERS) return reject(`Rummet är fullt (max ${MAX_PLAYERS} spelare).`);
       let name = cleanName(String(msg.name || '')) || 'Spelare';
       const base = name;
-      for (let n = 2; net.all.some((x) => x.name.toLowerCase() === name.toLowerCase()); n++) name = `${base.slice(0, 13)} ${n}`;
+      for (let n = 2; net.all.some((x) => x.name.toLowerCase() === name.toLowerCase()); n++) name = `${base.slice(0, MAX_NAME - 3)} ${n}`;
       const used = new Set(net.all.map((x) => x.color));
       let color;
       for (let i = 0; !color; i++) if (!used.has(colorFor(i))) color = colorFor(i);
       // Den som tappade nätet i lobbyn hamnar i sitt gamla lag igen
-      const team = net.squads.some((t) => t.id === net.lastTeam[id]) ? net.lastTeam[id] : null;
+      let team = net.squads.some((t) => t.id === net.lastTeam[id]) ? net.lastTeam[id] : null;
+      // Den som kommer sent får vara med på resten, i det minsta laget om det är lagspel
+      if (net.phase !== 'lobby' && net.settings.teams) team = smallestSquad().id;
       net.all.push({ id, name, color, team, total: 0, km: 0, guesses: 0, connected: true, seen: Date.now() });
-      hostBroadcastLobby();
+      if (net.phase === 'lobby') hostBroadcastLobby(); else if (net.phase === 'round') hostProgress();
       publish(net.t.guest(id), { t: 'welcome', id, state: hostCurrentState() });
       if (net.all.length <= 12) toast(`${name} gick med`);
     } else if (!p) {
@@ -1094,7 +1278,8 @@
 
   function hostStart() {
     if (startProblem(publicPlayers(), publicTeams(), net.settings)) return;
-    net.towns = shuffle(townsFor(net.settings.set)).slice(0, net.settings.rounds);
+    net.area = areaFor(net.settings.set, net.quiz);
+    net.towns = makeRounds(net.settings.set, net.quiz, net.settings.rounds);
     resetTotals();
     net.r = -1;
     hostNextRound();
@@ -1105,17 +1290,23 @@
     if (net.r >= net.towns.length) return hostFinal();
     net.phase = 'round';
     net.guesses = {};
-    const ms = net.settings.time * 1000;
+    net.closed = false;
+    const ms = net.settings.time ? net.settings.time * 1000 : null;
     net.roundEnds = Date.now() + ms;
-    const msg = { t: 'round', r: net.r, total: net.towns.length, town: net.towns[net.r].n, ms, set: net.settings.set, players: publicPlayers(), teams: publicTeams() };
+    const msg = { t: 'round', r: net.r, total: net.towns.length, ask: net.towns[net.r].ask, title: net.quiz && net.quiz.title, ms, area: net.area, players: publicPlayers(), teams: publicTeams() };
     hostBroadcast(msg);
     onRound(msg);
     clearTimeout(net.roundTimer);
-    net.roundTimer = setTimeout(hostEndRound, ms + 1500);
+    if (ms == null) return;
+    net.roundTimer = setTimeout(() => {
+      if (!net.leader) { hostEndRound(); return; }
+      net.closed = true;
+      leaderAction();
+    }, ms + 1500);
   }
 
   function hostGuess(id, msg) {
-    if (net.phase !== 'round' || msg.r !== net.r || net.guesses[id]) return;
+    if (net.phase !== 'round' || net.closed || msg.r !== net.r || net.guesses[id]) return;
     const lat = +msg.lat, lon = +msg.lon;
     if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
     net.guesses[id] = { lat, lon };
@@ -1125,7 +1316,8 @@
   function hostProgress() {
     net.players = publicPlayers();
     renderWaiting(Object.keys(net.guesses));
-    if (net.all.every((p) => !p.connected || net.guesses[p.id])) { hostEndRound(); return; }
+    if (net.leader) leaderAction(net.sure);
+    else if (net.all.every((p) => !p.connected || net.guesses[p.id])) { hostEndRound(); return; }
     const self = net;
     if (self.progressTimer) return;
     self.progressTimer = setTimeout(() => {
@@ -1160,12 +1352,12 @@
       let d = null, pts = 0;
       if (g) {
         d = distanceKm(g.lat, g.lon, t.lat, t.lon);
-        pts = pointsFor(d, net.settings.set);
+        pts = pointsFor(d, net.area);
         p.total += pts; p.km += d; p.guesses++;
       }
       return { ...look[p.id], lat: g ? +g.lat.toFixed(4) : null, lon: g ? +g.lon.toFixed(4) : null, d: g ? +d.toFixed(3) : null, pts, total: p.total };
     }).sort((a, b) => (a.d ?? Infinity) - (b.d ?? Infinity));
-    const msg = { set: net.settings.set, teamRows: net.settings.teams ? hostScoreTeams(rows) : null, t: 'reveal', r: net.r, total: net.towns.length, town: { n: t.n, lat: t.lat, lon: t.lon }, rows, last: net.r === net.towns.length - 1 };
+    const msg = { area: net.area, title: net.quiz && net.quiz.title, ask: t.ask, note: t.note, teamRows: net.settings.teams ? hostScoreTeams(rows) : null, t: 'reveal', r: net.r, total: net.towns.length, town: { n: t.n, lat: t.lat, lon: t.lon }, rows, last: net.r === net.towns.length - 1 };
     hostBroadcast(msg);
     onReveal(msg);
   }
@@ -1188,7 +1380,12 @@
   // ----- gäst -----
   async function joinRoom(code, name) {
     netCleanup();
-    const id = randId();
+    // Samma id om sidan laddas om, så att man får tillbaka sin plats och sina poäng
+    let id = randId();
+    try {
+      id = sessionStorage.getItem('skanekoll.id.' + code) || id;
+      sessionStorage.setItem('skanekoll.id.' + code, id);
+    } catch { /* ignoreras */ }
     const self = { role: 'guest', code, name, t: topics(code), myId: null, clients: [], players: [], teams: [], lastHost: Date.now() };
     net = self;
     const fail = (text) => {
@@ -1247,6 +1444,7 @@
     self.clients = [client];
     self.myId = id;
     self.lastHost = Date.now();
+    keepAwake();
     $('join-go').disabled = false;
     $('join-go').textContent = 'Gå med';
     client.removeAllListeners('message');
@@ -1331,12 +1529,12 @@
     settings.set = set;
     store.set('set', set);
     store.set('set.' + regionOf(set), set);
-    const sverige = regionOf(set) === 'sverige';
+    const area = regionOf(set);
     setSeg('region-seg', regionOf(set));
     fillSetSeg('set-seg', set);
     $('set-hint').textContent = `${townsFor(set).length} orter – ${SETS[set].hint}`;
-    $('brand-sub').textContent = `Hörru, har du koll på ${sverige ? 'Sverige' : 'Skåne'}?`;
-    $('brand-flag').classList.toggle('sverige', sverige);
+    $('brand-sub').textContent = `Hörru, har du koll på ${{ skane: 'Skåne', sverige: 'Sverige', varlden: 'världen' }[area]}?`;
+    $('brand-flag').className = 'flag ' + area;
     setRegion(regionOf(set));
     fitRegion();
   }
@@ -1348,20 +1546,33 @@
   bindSeg('lobby-set-seg', (v) => { if (net && net.role === 'host') { net.settings.set = v; store.set('set.' + regionOf(v), v); hostBroadcastLobby(); } });
   bindSeg('lobby-teams-seg', (v) => { if (net && net.role === 'host') { net.settings.teams = v === 'lag'; hostBroadcastLobby(); } });
   bindSeg('lobby-rounds-seg', (v) => { if (net && net.role === 'host') { net.settings.rounds = +v; store.set('onlineRounds', +v); hostBroadcastLobby(); } });
-  bindSeg('lobby-time-seg', (v) => { if (net && net.role === 'host') { net.settings.time = +v; store.set('onlineTime', +v); hostBroadcastLobby(); } });
+  bindSeg('lobby-time-seg', (v) => { if (net && net.role === 'host') { net.settings.time = +v; store.set(net.quiz ? 'quizTime' : 'onlineTime', +v); hostBroadcastLobby(); } });
 
   $('opt-tiles').checked = settings.tiles;
   $('opt-tiles').addEventListener('change', (e) => { settings.tiles = e.target.checked; store.set('bakgrund', settings.tiles); applyTiles(); });
 
   $('go-find').addEventListener('click', startFind);
-  $('go-guess').addEventListener('click', startGuess);
-  $('go-local').addEventListener('click', () => { renderLocalSetup(); show('screen-local'); });
-  $('go-host').addEventListener('click', () => {
+  $('go-guess').addEventListener('click', () => startGuess());
+  $('go-local').addEventListener('click', () => { local.quiz = null; renderLocalSetup(); show('screen-local'); });
+  let hostSetup = { quiz: null, leader: false };
+  function openHost(quiz) {
+    hostSetup = { quiz, leader: !!quiz };
+    $('host-quiz').textContent = quiz ? quiz.title : '';
     $('host-name').value = store.get('name', '');
     $('host-error').classList.add('hidden');
+    renderHostRole();
     show('screen-hostname');
-    $('host-name').focus();
-  });
+    if (!hostSetup.leader) $('host-name').focus();
+  }
+  function renderHostRole() {
+    setSeg('host-role-seg', hostSetup.leader ? 'leder' : 'spelar');
+    $('host-namefield').classList.toggle('hidden', hostSetup.leader);
+    $('host-role-hint').textContent = hostSetup.leader
+      ? 'Du gissar inte, utan bestämmer när svaren visas. Bra på storskärm.'
+      : hostSetup.quiz ? 'Du gissar som alla andra. Tänk på att den som gjort frågorna kan svaren!' : 'Du gissar som alla andra.';
+  }
+  bindSeg('host-role-seg', (v) => { hostSetup.leader = v === 'leder'; renderHostRole(); });
+  $('go-host').addEventListener('click', () => openHost(null));
   $('go-join').addEventListener('click', () => openJoin(''));
   document.querySelectorAll('[data-back]').forEach((b) => b.addEventListener('click', () => { netCleanup(); goHome(); }));
 
@@ -1375,9 +1586,9 @@
 
   function submitHost() {
     const name = cleanName($('host-name').value);
-    if (!name) { $('host-name').focus(); return; }
-    store.set('name', name);
-    hostCreate(name);
+    if (!name && !hostSetup.leader) { $('host-name').focus(); return; }
+    if (name) store.set('name', name);
+    hostCreate(name, hostSetup);
   }
   function submitJoin() {
     const code = $('join-code').value.trim().toUpperCase();
@@ -1423,30 +1634,279 @@
 
   $('lobby-start').addEventListener('click', () => { if (net && net.role === 'host') hostStart(); });
   $('lobby-leave').addEventListener('click', () => { netCleanup(); goHome(); });
-  $('lobby-share').addEventListener('click', async () => {
-    if (!net) return;
-    const url = new URL(location.href);
-    url.search = '';
-    url.searchParams.set('rum', net.code);
-    for (const k of ['mqtt']) {
-      const v = new URLSearchParams(location.search).get(k);
-      if (v) url.searchParams.set(k, v);
+  async function shareLink(title, text, url) {
+    if (navigator.share) {
+      try { await navigator.share({ title, text, url }); return; } catch (err) { if (err.name === 'AbortError') return; }
     }
-    const text = `Kör Skånekoll med mig! Rumskod: ${net.code}`;
     try {
-      if (navigator.share) { await navigator.share({ title: 'Skånekoll', text, url: url.toString() }); return; }
-    } catch { /* avbruten delning */ }
-    try {
-      await navigator.clipboard.writeText(url.toString());
+      await navigator.clipboard.writeText(url);
       toast('Länken är kopierad!');
     } catch {
-      prompt('Kopiera länken:', url.toString());
+      prompt('Kopiera länken:', url);
     }
+  }
+  $('lobby-share').addEventListener('click', () => {
+    if (!net) return;
+    const title = net.settings && net.settings.quiz ? net.settings.quiz.title : 'Skånekoll';
+    shareLink(title, `Var med och spela ${title}! Rumskod: ${net.code}`, joinUrl());
+  });
+
+  // ---------- egna quiz ----------
+  // Sparas i webbläsaren: { id, title, area, questions: [{ q, place, note, lat, lon }] }
+  const MAX_QUESTIONS = 50;
+  const LIMITS = { title: 60, q: 160, place: 60, note: 240 };
+  const clip = (v, max) => String(v ?? '').trim().replace(/\s+/g, ' ').slice(0, max);
+  function cleanQuiz(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const questions = (Array.isArray(raw.questions) ? raw.questions : []).slice(0, MAX_QUESTIONS).map((q) => ({
+      q: clip(q && q.q, LIMITS.q), place: clip(q && q.place, LIMITS.place), note: clip(q && q.note, LIMITS.note),
+      lat: q && q.lat != null ? +q.lat : NaN, lon: q && q.lon != null ? +q.lon : NaN,
+    })).filter((q) => q.q && Math.abs(q.lat) <= 90 && Math.abs(q.lon) <= 180);
+    return { id: String(raw.id || randId()), title: clip(raw.title, LIMITS.title), area: Object.hasOwn(REGIONS, raw.area) ? raw.area : 'sverige', questions };
+  }
+  const savedQuizzes = store.get('quizzes', []);
+  let quizzes = (Array.isArray(savedQuizzes) ? savedQuizzes : []).map(cleanQuiz).filter(Boolean);
+  let quiz = null; // det som redigeras
+  let draft = null; // frågan som redigeras
+  let draftIndex = -1;
+
+  function saveQuizzes() {
+    store.set('quizzes', quizzes);
+    if (JSON.stringify(store.get('quizzes', null)) !== JSON.stringify(quizzes)) {
+      toast('Kunde inte spara i webbläsaren. Använd "Spara som länk" så att du inte blir av med quizet.', 6000);
+    }
+  }
+  const inArea = (q, area) => area === 'varlden' || REGIONS[area].bounds.pad(0.15).contains([q.lat, q.lon]);
+  function quizProblem(z) {
+    if (!z.title) return 'Ge quizet ett namn.';
+    if (!z.questions.length) return 'Lägg till minst en fråga.';
+    const outside = z.questions.findIndex((q) => !inArea(q, z.area));
+    return outside < 0 ? null : `Svaret på fråga ${outside + 1} ligger utanför kartan. Välj en större karta.`;
+  }
+
+  function openQuizzes() {
+    $('quiz-list').innerHTML = quizzes.map((z) => `
+      <button class="mode" data-id="${esc(z.id)}"><span class="mode-title">${esc(z.title || 'Utan namn')}</span>
+      <span class="mode-desc">${z.questions.length} frågor · ${REGIONS[z.area].name}</span></button>`).join('')
+      || '<p class="sub">Du har inga egna quiz än.</p>';
+    show('screen-quizzes');
+  }
+  $('go-quiz').addEventListener('click', openQuizzes);
+  $('quiz-list').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-id]');
+    if (b) openQuiz(quizzes.find((z) => z.id === b.dataset.id));
+  });
+  $('quiz-new').addEventListener('click', () => {
+    const z = { id: randId(), title: '', area: 'sverige', questions: [] };
+    quizzes.push(z);
+    openQuiz(z);
+    $('quiz-title').focus();
+  });
+
+  function openQuiz(z) {
+    quiz = z;
+    $('quiz-title').value = z.title;
+    renderQuiz();
+    show('screen-quiz');
+    setRegion(z.area);
+    fitRegion();
+  }
+  function renderQuiz() {
+    setSeg('quiz-area-seg', quiz.area);
+    $('quiz-count').textContent = `(${quiz.questions.length})`;
+    $('quiz-questions').innerHTML = quiz.questions.map((q, i) => `
+      <li><button class="q-main" data-edit="${i}"><b>${i + 1}. ${esc(q.q)}</b><span class="muted">${esc(q.place || 'Plats på kartan')}</span></button>
+      <button class="q-btn" data-up="${i}" aria-label="Flytta upp"${i ? '' : ' disabled'}>↑</button>
+      <button class="q-btn" data-del="${i}" aria-label="Ta bort">✕</button></li>`).join('');
+    $('quiz-add').disabled = quiz.questions.length >= MAX_QUESTIONS;
+    const problem = quizProblem(quiz);
+    $('quiz-problem').textContent = problem || '';
+    $('quiz-problem').classList.toggle('hidden', !problem);
+    for (const id of ['quiz-host', 'quiz-solo', 'quiz-local']) $(id).disabled = !!problem;
+    $('quiz-link').disabled = !quiz.questions.length;
+  }
+  $('quiz-title').addEventListener('input', () => { quiz.title = clip($('quiz-title').value, LIMITS.title); renderQuiz(); });
+  $('quiz-title').addEventListener('change', saveQuizzes);
+  bindSeg('quiz-area-seg', (v) => { quiz.area = v; saveQuizzes(); renderQuiz(); setRegion(v); fitRegion(); });
+  $('quiz-questions').addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    const qs = quiz.questions;
+    if (b.dataset.edit) { openQuestion(+b.dataset.edit); return; }
+    if (b.dataset.up) { const i = +b.dataset.up; [qs[i - 1], qs[i]] = [qs[i], qs[i - 1]]; }
+    if (b.dataset.del) {
+      if (!confirm('Ta bort frågan?')) return;
+      qs.splice(+b.dataset.del, 1);
+    }
+    saveQuizzes();
+    renderQuiz();
+  });
+  $('quiz-add').addEventListener('click', () => openQuestion(-1));
+  $('quiz-back').addEventListener('click', () => {
+    // Spara inte helt tomma quiz
+    quizzes = quizzes.filter((z) => z.title || z.questions.length);
+    saveQuizzes();
+    openQuizzes();
+  });
+  $('quiz-delete').addEventListener('click', () => {
+    if (!confirm(`Ta bort "${quiz.title || 'Utan namn'}" och alla frågor? Det går inte att ångra.`)) return;
+    quizzes = quizzes.filter((z) => z !== quiz);
+    saveQuizzes();
+    openQuizzes();
+  });
+  const playable = () => JSON.parse(JSON.stringify(quiz));
+  $('quiz-host').addEventListener('click', () => { saveQuizzes(); openHost(playable()); });
+  $('quiz-solo').addEventListener('click', () => { saveQuizzes(); startGuess(playable()); });
+  $('quiz-local').addEventListener('click', () => { saveQuizzes(); local.quiz = playable(); renderLocalSetup(); show('screen-local'); });
+
+  // Hela quizet i en länk. Ligger efter # så att det aldrig skickas till webbservern.
+  $('quiz-link').addEventListener('click', () => {
+    const { title, area, questions } = quiz;
+    const bytes = new TextEncoder().encode(JSON.stringify({ title, area, questions }));
+    const data = btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join('')).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    shareLink(title, `Quizet ${title} (med alla svar!)`, `${location.origin}${location.pathname}#quiz=${data}`);
+  });
+  function importFromLink() {
+    const m = location.hash.match(/^#quiz=([\w-]+)/);
+    if (!m) return false;
+    history.replaceState(null, '', location.pathname + location.search);
+    let z = null;
+    try {
+      const raw = atob(m[1].replace(/-/g, '+').replace(/_/g, '/'));
+      z = cleanQuiz(JSON.parse(new TextDecoder().decode(Uint8Array.from(raw, (c) => c.charCodeAt(0)))));
+    } catch { /* trasig länk */ }
+    if (!z || !z.questions.length) { toast('Quizlänken är trasig eller avklippt.', 5000); return false; }
+    z.id = randId();
+    const same = (a) => JSON.stringify({ ...a, id: 0 }) === JSON.stringify({ ...z, id: 0 });
+    const old = quizzes.find(same);
+    if (!old) { quizzes.push(z); saveQuizzes(); }
+    openQuiz(old || z);
+    toast(old ? 'Du har redan det här quizet.' : 'Quizet är sparat här!');
+    return true;
+  }
+  window.addEventListener('hashchange', () => { if (!net && !game) importFromLink(); });
+
+  // ----- en fråga -----
+  function openQuestion(i) {
+    draftIndex = i;
+    draft = i < 0 ? { q: '', place: '', note: '', lat: null, lon: null } : { ...quiz.questions[i] };
+    $('question-head').textContent = i < 0 ? `Fråga ${quiz.questions.length + 1}` : `Fråga ${i + 1}`;
+    $('question-search').value = '';
+    showQuestion();
+    if (i < 0) $('question-text').focus();
+  }
+  function showQuestion() {
+    $('question-text').value = draft.q;
+    $('question-place').value = draft.place;
+    $('question-note').value = draft.note;
+    $('question-hits').innerHTML = '';
+    $('question-error').classList.add('hidden');
+    $('question-map').textContent = draft.lat == null ? 'Välj på kartan' : 'Visa eller flytta på kartan';
+    $('question-pos').textContent = draft.lat == null ? 'Ingen plats vald än.' : `✓ Plats vald (${draft.lat.toFixed(3)}, ${draft.lon.toFixed(3)})`;
+    show('screen-question');
+    loadPlaces();
+  }
+  function readDraft() {
+    draft.q = clip($('question-text').value, LIMITS.q);
+    draft.place = clip($('question-place').value, LIMITS.place);
+    draft.note = clip($('question-note').value, LIMITS.note);
+  }
+  $('question-save').addEventListener('click', () => {
+    readDraft();
+    const error = !draft.q ? 'Skriv en fråga.' : draft.lat == null ? 'Välj var svaret ligger.' : '';
+    $('question-error').textContent = error;
+    $('question-error').classList.toggle('hidden', !error);
+    if (error) return;
+    if (draftIndex < 0) quiz.questions.push(draft); else quiz.questions[draftIndex] = draft;
+    saveQuizzes();
+    openQuiz(quiz);
+  });
+  $('question-cancel').addEventListener('click', () => openQuiz(quiz));
+
+  // Ortregistret är rätt stort och laddas bara när det behövs
+  let places = null;
+  let placesLoading = null;
+  const plain = (t) => t.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  function loadPlaces() {
+    placesLoading = placesLoading || loadScript('data-platser.js?v=6').then(() => {
+      let country = (cc) => cc;
+      try { const names = new Intl.DisplayNames(['sv'], { type: 'region' }); country = (cc) => names.of(cc); } catch { /* visar landskoden */ }
+      places = PLATSER.split('\n').map((line) => {
+        const [n, cc, lat, lon, lan, alias] = line.split('|');
+        return { n, lat: +lat, lon: +lon, where: [lan, country(cc)].filter(Boolean).join(', '), key: plain(n), key2: alias ? plain(alias) : '' };
+      });
+      renderHits();
+    }).catch(() => { placesLoading = null; });
+  }
+  let hits = [];
+  function renderHits() {
+    const text = $('question-search').value.trim();
+    // Koordinater eller en länk från t.ex. Google Maps går också bra
+    const pos = text.match(/^(-?\d{1,2}[.,]\d+)\s*[,; ]\s*(-?\d{1,3}[.,]\d+)$/) || text.match(/@(-?\d{1,2}\.\d+),(-?\d{1,3}\.\d+)/);
+    const key = plain(text);
+    hits = [];
+    if (pos) {
+      const lat = +pos[1].replace(',', '.'), lon = +pos[2].replace(',', '.');
+      if (Math.abs(lat) <= 90 && Math.abs(lon) <= 180) hits = [{ n: 'Använd koordinaterna', where: `${lat}, ${lon}`, lat, lon, raw: true }];
+    } else if (key.length >= 2 && places) {
+      const starts = places.filter((p) => p.key.startsWith(key) || p.key2.startsWith(key));
+      hits = starts.sort((a, b) => (b.key === key || b.key2 === key) - (a.key === key || a.key2 === key)).slice(0, 7);
+    }
+    $('question-hits').innerHTML = hits.map((h, i) => `<button data-hit="${i}"><b>${esc(h.n)}</b> <span class="muted">${esc(h.where)}</span></button>`).join('')
+      || (key.length >= 2 && places ? '<div class="hint">Hittar ingen sådan ort. Välj på kartan i stället!</div>' : '');
+  }
+  $('question-search').addEventListener('input', renderHits);
+  $('question-hits').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-hit]');
+    if (!b) return;
+    const h = hits[+b.dataset.hit];
+    readDraft();
+    Object.assign(draft, { lat: h.lat, lon: h.lon, place: h.raw ? draft.place : h.n });
+    $('question-search').value = '';
+    showQuestion();
+  });
+
+  $('question-map').addEventListener('click', () => {
+    readDraft();
+    stopGame();
+    const back = () => { setLabels(false); stopGame(); hud.show(false); showQuestion(); };
+    game = { quitTo: back };
+    setRegion(quiz.area);
+    setLabels(true);
+    show(null);
+    hud.show(true);
+    hud.bottom(true);
+    hud.set({ label: 'Var ligger svaret?', town: draft.q || 'Ny fråga', long: true, round: '', score: '' });
+    hud.info('<div class="hint">Zooma in och tryck där svaret ligger.</div>');
+    let pos = null;
+    let pin = null;
+    const put = (lat, lon) => {
+      pos = { lat, lon };
+      if (pin) pin.setLatLng([lat, lon]); else pin = guessMarker(lat, lon, '#c8102e').addTo(gameLayer);
+      hud.action('Klar', true);
+    };
+    hud.action('Klar', false, () => {
+      const moved = pos.lat !== draft.lat || pos.lon !== draft.lon;
+      if (moved && !draft.place && places) {
+        // Föreslå närmaste ort som namn
+        const near = places.map((p) => ({ p, d: distanceKm(pos.lat, pos.lon, p.lat, p.lon) })).reduce((a, b) => (b.d < a.d ? b : a));
+        if (near.d < 10) draft.place = near.p.n;
+      }
+      draft.lat = +pos.lat.toFixed(5);
+      draft.lon = +pos.lon.toFixed(5);
+      back();
+    });
+    if (draft.lat != null) {
+      put(draft.lat, draft.lon);
+      map.setView([draft.lat, draft.lon], Math.max(map.getMinZoom(), 10), { animate: false });
+    } else fitRegion();
+    onMapClick = (ll) => put(ll.lat, ll.lng);
   });
 
   chooseSet(settings.set);
 
   // Starta: öppna "gå med" direkt om länken har en rumskod
   const roomParam = (new URLSearchParams(location.search).get('rum') || '').toUpperCase();
-  if (/^[A-Z]{4}$/.test(roomParam)) openJoin(roomParam); else show('screen-home');
+  if (/^[A-Z]{4}$/.test(roomParam)) openJoin(roomParam);
+  else if (!importFromLink()) show('screen-home');
 })();

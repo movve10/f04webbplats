@@ -4,11 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Skånekoll</title>
-  <meta name="description" content="Öva på orter i Skåne och hela Sverige och tävla mot kompisar, själv eller i lag.">
+  <meta name="description" content="Öva på orter i Skåne, Sverige och världen, gör egna quiz på kartan och tävla mot kompisar, själv eller i lag.">
   <meta name="theme-color" content="#c8102e">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Crect width='10' height='10' fill='%23c8102e'/%3E%3Crect x='3' width='1.6' height='10' fill='%23ffcd00'/%3E%3Crect y='4.2' width='10' height='1.6' fill='%23ffcd00'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="vendor/leaflet.css?v=5">
-  <link rel="stylesheet" href="style.css?v=5">
+  <link rel="stylesheet" href="vendor/leaflet.css?v=6">
+  <link rel="stylesheet" href="style.css?v=6">
 </head>
 <body>
   <div id="map"></div>
@@ -50,7 +50,7 @@
         <div class="field">
           <label>Vilka orter?</label>
           <div class="seg" id="region-seg">
-            <button data-v="skane">Skåne</button><button data-v="sverige">Hela Sverige</button>
+            <button data-v="skane">Skåne</button><button data-v="sverige">Sverige</button><button data-v="varlden">Världen</button>
           </div>
           <div class="seg" id="set-seg"></div>
           <div class="hint" id="set-hint"></div>
@@ -81,8 +81,14 @@
         </div>
         <button class="btn ghost wide" id="go-local">Spela på samma enhet (turas om)</button>
 
+        <h2>Eget quiz</h2>
+        <button class="mode wide" id="go-quiz">
+          <span class="mode-title">Egna quiz</span>
+          <span class="mode-desc">Gör egna frågor där svaret är en plats på kartan</span>
+        </button>
+
         <label class="check"><input type="checkbox" id="opt-tiles"> Visa bakgrundskarta med vägar och sjöar</label>
-        <div class="version">Version 5</div>
+        <div class="version">Version 6</div>
       </div>
     </section>
 
@@ -90,12 +96,13 @@
       <div class="card">
         <h1>Samma enhet</h1>
         <p class="sub">Skriv in alla som är med. Ni turas om att gissa – den som kommer närmast får mest poäng. Är ni i lag? Skriv lagnamnen i stället.</p>
+        <div class="quiz-name hidden" id="local-quiz"></div>
         <div id="local-players"></div>
         <div class="row">
-          <input type="text" id="local-name" maxlength="16" placeholder="Namn" autocomplete="off">
+          <input type="text" id="local-name" maxlength="24" placeholder="Namn" autocomplete="off">
           <button class="btn" id="local-add">Lägg till</button>
         </div>
-        <div class="field">
+        <div class="field" id="local-rounds">
           <label>Antal rundor</label>
           <div class="seg" id="local-rounds-seg">
             <button data-v="5">5</button><button data-v="10">10</button><button data-v="15">15</button><button data-v="20">20</button>
@@ -108,6 +115,80 @@
       </div>
     </section>
 
+    <section class="screen hidden" id="screen-quizzes">
+      <div class="card">
+        <h1>Egna quiz</h1>
+        <p class="sub">Hitta på frågor där svaret är en plats. Den som gissar närmast på kartan får mest poäng.</p>
+        <div id="quiz-list"></div>
+        <div class="row end">
+          <button class="btn ghost" data-back>Tillbaka</button>
+          <button class="btn primary" id="quiz-new">Nytt quiz</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="screen hidden" id="screen-quiz">
+      <div class="card">
+        <div class="field">
+          <label for="quiz-title">Vad heter quizet?</label>
+          <input type="text" id="quiz-title" maxlength="60" placeholder="T.ex. Var tog chefen vägen?" autocomplete="off">
+        </div>
+        <div class="field">
+          <label>Vilken karta?</label>
+          <div class="seg" id="quiz-area-seg">
+            <button data-v="skane">Skåne</button><button data-v="sverige">Sverige</button><button data-v="europa">Europa</button><button data-v="varlden">Världen</button>
+          </div>
+        </div>
+        <h2>Frågor <span id="quiz-count"></span></h2>
+        <ol id="quiz-questions"></ol>
+        <button class="btn wide" id="quiz-add">+ Lägg till fråga</button>
+        <div class="hint" id="quiz-problem"></div>
+        <h2>Spela</h2>
+        <button class="btn primary wide" id="quiz-host">Skapa rum</button>
+        <div class="grid2">
+          <button class="btn" id="quiz-solo">Testa själv</button>
+          <button class="btn" id="quiz-local">En enhet</button>
+        </div>
+        <h2>Spara undan</h2>
+        <button class="btn wide" id="quiz-link">Spara som länk</button>
+        <div class="hint">Quizet sparas bara i den här webbläsaren. Med länken kan du öppna det på en annan enhet. Skicka den inte till spelarna, för den innehåller svaren. Skriv inget hemligt i frågorna, de skickas via öppna servrar när ni spelar.</div>
+        <div class="row end">
+          <button class="btn ghost danger" id="quiz-delete">Ta bort</button>
+          <button class="btn" id="quiz-back">Klar</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="screen hidden" id="screen-question">
+      <div class="card">
+        <h1 id="question-head">Fråga 1</h1>
+        <div class="field">
+          <label for="question-text">Fråga</label>
+          <textarea id="question-text" maxlength="160" rows="2" placeholder="T.ex. Var tappade chefen sitt pass?"></textarea>
+        </div>
+        <div class="field">
+          <label for="question-search">Var är svaret?</label>
+          <input type="text" id="question-search" placeholder="Sök ort eller klistra in koordinater" autocomplete="off">
+          <div id="question-hits"></div>
+          <button class="btn wide" id="question-map">Välj på kartan</button>
+          <div class="hint" id="question-pos"></div>
+        </div>
+        <div class="field">
+          <label for="question-place">Platsens namn (visas med svaret)</label>
+          <input type="text" id="question-place" maxlength="60" placeholder="T.ex. Kastrup" autocomplete="off">
+        </div>
+        <div class="field">
+          <label for="question-note">Kommentar till svaret (om du vill)</label>
+          <textarea id="question-note" maxlength="240" rows="2" placeholder="T.ex. Det låg i kylskåpet på flygplatsen."></textarea>
+        </div>
+        <div class="error hidden" id="question-error"></div>
+        <div class="row end">
+          <button class="btn ghost" id="question-cancel">Avbryt</button>
+          <button class="btn primary" id="question-save">Spara frågan</button>
+        </div>
+      </div>
+    </section>
+
     <section class="screen hidden" id="screen-join">
       <div class="card">
         <h1>Gå med i rum</h1>
@@ -116,8 +197,8 @@
           <input type="text" id="join-code" maxlength="4" placeholder="ABCD" autocomplete="off" autocapitalize="characters" class="code-input">
         </div>
         <div class="field">
-          <label for="join-name">Ditt namn</label>
-          <input type="text" id="join-name" maxlength="16" placeholder="Namn" autocomplete="off">
+          <label for="join-name">Ditt namn, eller lagets om ni delar telefon</label>
+          <input type="text" id="join-name" maxlength="24" placeholder="Namn" autocomplete="off">
         </div>
         <div class="error hidden" id="join-error"></div>
         <div class="row end">
@@ -130,9 +211,17 @@
     <section class="screen hidden" id="screen-hostname">
       <div class="card">
         <h1>Skapa rum</h1>
+        <div class="quiz-name" id="host-quiz"></div>
         <div class="field">
-          <label for="host-name">Ditt namn</label>
-          <input type="text" id="host-name" maxlength="16" placeholder="Namn" autocomplete="off">
+          <label>Vad ska du göra?</label>
+          <div class="seg" id="host-role-seg">
+            <button data-v="spelar">Spela med</button><button data-v="leder">Vara spelledare</button>
+          </div>
+          <div class="hint" id="host-role-hint"></div>
+        </div>
+        <div class="field" id="host-namefield">
+          <label for="host-name">Ditt namn, eller lagets om ni delar telefon</label>
+          <input type="text" id="host-name" maxlength="24" placeholder="Namn" autocomplete="off">
         </div>
         <div class="error hidden" id="host-error"></div>
         <div class="row end">
@@ -144,6 +233,8 @@
 
     <section class="screen hidden" id="screen-lobby">
       <div class="card">
+        <div class="lobby-a">
+        <div class="quiz-name hidden" id="lobby-title"></div>
         <div class="lobby-head">
           <div>
             <div class="sub">Rumskod</div>
@@ -151,12 +242,18 @@
           </div>
           <button class="btn" id="lobby-share">Dela länk</button>
         </div>
+        <div id="lobby-invite">
+          <div id="lobby-qr"></div>
+          <div class="hint">Skanna koden med mobilkameran för att gå med.</div>
+        </div>
         <div class="hint" id="lobby-status">Ansluter…</div>
+        </div>
+        <div class="lobby-b">
         <h2>Spelare <span id="lobby-count"></span></h2>
         <div id="lobby-teambox" class="hidden">
           <div id="lobby-teams"></div>
-          <div class="row">
-            <input type="text" id="team-name" maxlength="16" placeholder="Nytt lag…" autocomplete="off" aria-label="Lagets namn">
+          <div class="row" id="lobby-newteam">
+            <input type="text" id="team-name" maxlength="24" placeholder="Nytt lag…" autocomplete="off" aria-label="Lagets namn">
             <button class="btn" id="team-add">Skapa lag</button>
           </div>
           <div class="row" id="lobby-teamhost">
@@ -176,25 +273,25 @@
             <div class="seg" id="lobby-teams-seg">
               <button data-v="alla">Alla mot alla</button><button data-v="lag">Lag</button>
             </div>
-            <div class="hint">I lag gissar alla själva, och laget får snittet av medlemmarnas poäng.</div>
+            <div class="hint">Delar varje lag på en telefon? Välj "Alla mot alla" och skriv lagnamnet som namn. Med "Lag" gissar alla på varsin telefon, och laget får snittet av poängen.</div>
           </div>
-          <div class="field">
+          <div class="field" id="lobby-orter">
             <label>Vilka orter?</label>
             <div class="seg" id="lobby-region-seg">
-              <button data-v="skane">Skåne</button><button data-v="sverige">Hela Sverige</button>
+              <button data-v="skane">Skåne</button><button data-v="sverige">Sverige</button><button data-v="varlden">Världen</button>
             </div>
             <div class="seg" id="lobby-set-seg"></div>
           </div>
-          <div class="field">
+          <div class="field" id="lobby-rounds">
             <label>Antal rundor</label>
             <div class="seg" id="lobby-rounds-seg">
               <button data-v="5">5</button><button data-v="10">10</button><button data-v="15">15</button><button data-v="20">20</button>
             </div>
           </div>
           <div class="field">
-            <label>Tid per runda</label>
+            <label>Tid att gissa</label>
             <div class="seg" id="lobby-time-seg">
-              <button data-v="10">10 s</button><button data-v="15">15 s</button><button data-v="20">20 s</button><button data-v="30">30 s</button>
+              <button data-v="10">10 s</button><button data-v="15">15 s</button><button data-v="20">20 s</button><button data-v="30">30 s</button><button data-v="60">60 s</button><button data-v="0">Fri tid</button>
             </div>
           </div>
         </div>
@@ -203,6 +300,7 @@
         <div class="row end">
           <button class="btn ghost" id="lobby-leave">Lämna</button>
           <button class="btn primary" id="lobby-start" disabled>Starta spelet</button>
+        </div>
         </div>
       </div>
     </section>
@@ -235,10 +333,11 @@
 
   <div id="toast" class="hidden"></div>
 
-  <script src="vendor/leaflet.js?v=5"></script>
-  <script src="vendor/mqtt.min.js?v=5"></script>
-  <script src="data.js?v=5"></script>
-  <script src="data-sverige.js?v=5"></script>
-  <script src="app.js?v=5"></script>
+  <script src="vendor/leaflet.js?v=6"></script>
+  <script src="vendor/mqtt.min.js?v=6"></script>
+  <script src="data.js?v=6"></script>
+  <script src="data-sverige.js?v=6"></script>
+  <script src="data-varlden.js?v=6"></script>
+  <script src="app.js?v=6"></script>
 </body>
 </html>

@@ -76,6 +76,8 @@ h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: v
 }
 
 .flag.sverige { --red: #006aa7; }
+.flag.varlden { background: #1f6feb; display: grid; place-items: center; }
+.flag.varlden::after { content: "🌍"; font-size: 26px; }
 
 .field { margin-top: 14px; }
 .seg + .seg { margin-top: 6px; }
@@ -119,11 +121,12 @@ h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: v
 
 .row { display: flex; gap: 8px; margin-top: 14px; align-items: center; }
 .row.end { justify-content: flex-end; margin-top: 22px; }
-input[type=text] {
+input[type=text], textarea {
   flex: 1; min-width: 0; width: 100%; padding: 11px 12px; border: 1px solid var(--line);
   border-radius: 10px; font: inherit; font-size: 16px; background: #fff; color: var(--ink);
 }
-input[type=text]:focus { outline: 2px solid var(--yellow); border-color: var(--red); }
+textarea { display: block; resize: vertical; }
+input[type=text]:focus, textarea:focus { outline: 2px solid var(--yellow); border-color: var(--red); }
 .code-input { text-transform: uppercase; letter-spacing: .3em; font-weight: 700; font-size: 24px !important; text-align: center; }
 .version { margin-top: 10px; font-size: 11px; color: var(--muted); text-align: right; }
 .check { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); margin-top: 18px; cursor: pointer; }
@@ -228,6 +231,9 @@ input[type=text]:focus { outline: 2px solid var(--yellow); border-color: var(--r
   max-width: calc(100% - 32px);
 }
 
+/* Under spel ligger knappen längst ner, så visa meddelanden högst upp i stället */
+#hud:not(.hidden) ~ #toast { bottom: auto; top: calc(var(--hud-h, 70px) + 16px); }
+
 @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: .25; } }
 .pulse { animation: pulse .7s ease-in-out infinite; }
 
@@ -238,6 +244,51 @@ input[type=text]:focus { outline: 2px solid var(--yellow); border-color: var(--r
 }
 @media (max-width: 330px) {
   .grid2 { grid-template-columns: 1fr; }
+}
+
+/* ---------- egna quiz ---------- */
+.mode.wide { width: 100%; }
+#quiz-list { display: flex; flex-direction: column; gap: 8px; margin-top: 16px; }
+.quiz-name { font-size: 20px; font-weight: 800; overflow-wrap: anywhere; margin-bottom: 10px; }
+.quiz-name:empty { display: none; }
+#quiz-questions { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+#quiz-questions li { display: flex; align-items: stretch; background: #fff; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.q-main { flex: 1; min-width: 0; text-align: left; border: 0; background: none; font: inherit; font-size: 14px; color: inherit; padding: 9px 10px; cursor: pointer; overflow-wrap: anywhere; }
+.q-main span { display: block; font-size: 13px; }
+.q-btn { border: 0; border-left: 1px solid var(--line); background: none; width: 40px; flex: none; font-size: 15px; color: var(--muted); cursor: pointer; }
+.q-btn:disabled { opacity: .3; }
+#screen-quiz .grid2 { margin-top: 10px; }
+.danger { color: var(--bad); }
+#question-hits { display: flex; flex-direction: column; margin-top: 4px; }
+#question-hits button { text-align: left; border: 0; border-bottom: 1px solid var(--line); background: #fff; font: inherit; font-size: 14px; padding: 10px; cursor: pointer; color: inherit; }
+.link { border: 0; background: none; font: inherit; font-size: 13px; font-weight: 600; color: var(--ink); text-decoration: underline; padding: 8px 4px 2px; cursor: pointer; }
+.note { font-size: 15px; font-weight: 600; margin-bottom: 8px; overflow-wrap: anywhere; }
+.big + .note, .round-table + .note { margin: 8px 0 0; }
+.prompt-town.long { white-space: normal; font-size: 18px; overflow-wrap: anywhere; }
+.prompt-label { overflow-wrap: anywhere; }
+#lobby-invite { text-align: center; }
+#lobby-qr svg { width: 170px; height: 170px; margin-top: 10px; border-radius: 8px; }
+
+/* Spelledarens skärm, ofta en projektor */
+@media (min-width: 1000px) {
+  .stage .screen { max-width: 640px; }
+  .stage #screen-lobby { max-width: 1100px; }
+  .stage #screen-lobby .card { display: flex; gap: 36px; }
+  .lobby-a, .lobby-b { flex: 1; min-width: 0; }
+  .stage .lobby-b h2:first-child { margin-top: 0; }
+  .stage .room-code { font-size: 84px; }
+  .stage #lobby-qr svg { width: 300px; height: 300px; }
+  .stage #lobby-status, .stage #lobby-invite .hint { font-size: 18px; }
+  .stage .prompt-label { font-size: 18px; }
+  .stage .prompt-town, .stage .prompt-town.long { font-size: 38px; }
+  .stage .hud-stats { font-size: 22px; }
+  .stage .hud-bottom { max-width: 760px; }
+  .stage .hud-info, .stage .round-table { font-size: 19px; }
+  .stage .note, .stage .waiting-count { font-size: 24px; }
+  .stage .waiting > span { font-size: 16px; }
+  .stage .leaflet-tooltip.player-label { font-size: 15px; }
+  .stage .leaflet-tooltip.town-label.answer { font-size: 20px; }
+  .stage .timer { height: 10px; }
 }
 
 .leaflet-container .leaflet-control-attribution { font-size: 10px; line-height: 1.35; }
