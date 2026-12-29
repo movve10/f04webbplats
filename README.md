@@ -34,7 +34,7 @@ Online-läget skickar meddelanden via en publik MQTT-server över WebSocket (EMQ
 
 - `index.html`, `style.css`, `app.js` – själva appen
 - `data.js` – Skånes gräns och alla orter (genererad från Natural Earth och GeoNames, se `vendor/LICENSES.md`)
-- `data-sverige.js` – Sveriges gräns, grannländerna och kommunernas centralorter (samma källor)
-- `data-varlden.js` – världens länder, huvudstäder och kända städer (samma källor)
+- `data-sverige.js` – Sveriges gräns och kommunernas centralorter (samma källor)
+- `data-varlden.js` – världens länder och USA:s delstater med namn, huvudstäder och kända städer (samma källor)
 - `data-platser.js` – ortregister för sökningen i egna quiz, laddas bara när det behövs
 - `vendor/` – Leaflet, MapLibre, MQTT.js och QR-kodsgeneratorn

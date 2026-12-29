@@ -41,6 +41,14 @@ body {
 .leaflet-tooltip.town-label.answer { background: var(--ink); color: #fff; border-color: var(--ink); font-size: 14px; }
 .leaflet-tooltip.player-label { font-size: 11px; padding: 1px 5px; border-radius: 5px; font-weight: 600; }
 
+/* Länder och delstater */
+.land-name { color: #4d4636; font-weight: 600; white-space: nowrap; line-height: 1; }
+.land-name span {
+  position: absolute; transform: translate(-50%, -50%);
+  text-shadow: 0 0 2px #fff, 0 0 2px #fff, 0 0 3px #fff, 0 0 4px #fff;
+}
+.land-name.state { color: #75694f; font-weight: 500; font-style: italic; }
+
 /* ---------- overlay & cards ---------- */
 #overlay {
   position: fixed; inset: 0;

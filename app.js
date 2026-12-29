@@ -110,22 +110,104 @@
   map.attributionControl.setPrefix(false);
   map.attributionControl.addAttribution('Kartdata: Natural Earth · Orter: GeoNames');
 
+  // Länder och namn ligger under spelets prickar och streck
+  map.createPane('land').style.zIndex = 300;
+  map.createPane('names').style.zIndex = 350;
+  map.getPane('names').style.pointerEvents = 'none';
+  const landStyle = { interactive: false, pane: 'land' };
+
+  // Ländernas kanter är sparade var för sig, så att en gräns mellan två länder bara finns en gång
+  const edges = VARLDEN.kanter.map((a) => {
+    const pts = [];
+    for (let i = 0, x = 0, y = 0; i < a.length; i += 2) { x += a[i]; y += a[i + 1]; pts.push([y / 100, x / 100]); }
+    return pts;
+  });
+  function ringPoints(ids) {
+    const out = [];
+    for (const id of ids) {
+      const e = id >= 0 ? edges[id] : edges[~id].slice().reverse();
+      for (let i = out.length ? 1 : 0; i < e.length; i++) {
+        let lng = e[i][1];
+        // Följ kusten förbi datumgränsen i stället för att hoppa tvärs över kartan
+        const prev = out.length ? out[out.length - 1][1] : lng;
+        lng += Math.round((prev - lng) / 360) * 360;
+        out.push([e[i][0], lng]);
+      }
+    }
+    return out;
+  }
+  const shiftLng = (poly, d) => poly.map((ring) => ring.map(([lat, lng]) => [lat, lng + d]));
+  function countryLayer([code, , , , , color, polys]) {
+    const shapes = polys.map((p) => p.map(ringPoints));
+    // Det som sticker ut förbi kartans kant ritas även på andra sidan
+    for (const p of shapes.slice()) {
+      const lngs = p[0].map((q) => q[1]);
+      if (Math.max(...lngs) > 180) shapes.push(shiftLng(p, -360));
+      if (Math.min(...lngs) < -180) shapes.push(shiftLng(p, 360));
+    }
+    return L.polygon(shapes, { ...landStyle, smoothFactor: 0.7, code, tint: LAND_COLORS[color] });
+  }
+  const LAND_COLORS = ['#f7e7bf', '#d9e6bd', '#f6d5c0', '#e3d6ea', '#f3dfd9', '#cfe3d3', '#ebe0c4'];
+  const countries = VARLDEN.lander.map(countryLayer);
+  const stateLines = L.polyline(VARLDEN.delstatsgranser.map((id) => edges[id]), { ...landStyle, smoothFactor: 0.7, weight: 0.8, color: '#a3967c', dashArray: '3 3' });
+
   const mapLayers = {
     skane: {
-      others: L.geoJSON([GEO.sweden, GEO.denmark], { interactive: false }),
-      focus: L.geoJSON(GEO.skane, { interactive: false }),
+      others: L.geoJSON([GEO.sweden, GEO.denmark], landStyle),
+      focus: L.geoJSON(GEO.skane, landStyle),
     },
     sverige: {
-      others: L.geoJSON(GEO.grannar, { interactive: false }),
-      focus: L.geoJSON(GEO.sverige, { interactive: false }),
+      others: L.featureGroup(countries.filter((c) => c.options.code !== 'SE')),
+      focus: L.geoJSON(GEO.sverige, landStyle),
     },
+    varlden: { others: L.featureGroup([stateLines]), focus: L.featureGroup(countries) },
   };
-  mapLayers.varlden = { others: L.featureGroup(), focus: L.geoJSON(GEO.varlden, { interactive: false }) };
   mapLayers.europa = mapLayers.varlden;
   // Bakgrundskartan kan inte visas så här utzoomad, då räcker våra egna länder
   const WORLD_TILE_ZOOM = 5;
   const isWorld = () => region === 'varlden' || region === 'europa';
   let region = null;
+
+  // Namn på länder och delstater. Visas när de får plats, störst först.
+  const NAMES = [
+    ...VARLDEN.lander.filter((c) => c[1]).map(([code, name, lat, lng, size]) => ({ code, name, lat, lng, size })),
+    ...VARLDEN.delstater.map(([name, lat, lng, size]) => ({ name, lat, lng, size, state: true })),
+  ].sort((a, b) => !!a.state - !!b.state || b.size - a.size);
+  const measure = document.createElement('canvas').getContext('2d');
+  const nameLayer = L.layerGroup().addTo(map);
+  function drawNames() {
+    const zoom = map.getZoom();
+    // På en riktigt utzoomad mobil finns det bara plats för de allra största
+    const wanted = region !== 'skane' && !(labels && settingsTilesVisible());
+    const boxes = [];
+    const keep = new Set();
+    if (wanted) {
+      const scale = 256 * 2 ** zoom;
+      for (const c of NAMES) {
+        if ((region === 'sverige' && (c.code === 'SE' || c.state)) || (c.state && zoom < 3)) continue;
+        const px = c.size * scale; // ungefärlig bredd på landet i pixlar
+        const font = c.state ? 10 : Math.round(Math.max(zoom < 2 ? 9 : 10, Math.min(16, 8 + px / 45)));
+        if (px < font * 1.3) continue;
+        measure.font = `600 ${font}px system-ui, sans-serif`;
+        const w = measure.measureText(c.name).width + 4, h = font + 3;
+        if (px * (c.state ? 1.5 : 2.1) < w) continue;
+        const { x, y } = map.project([c.lat, c.lng], zoom);
+        const box = [x - w / 2, y - h / 2, x + w / 2, y + h / 2];
+        if (boxes.some((b) => box[0] < b[2] && box[2] > b[0] && box[1] < b[3] && box[3] > b[1])) continue;
+        boxes.push(box);
+        keep.add(c);
+        if (!c.marker) {
+          c.marker = L.marker([c.lat, c.lng], {
+            pane: 'names', interactive: false, keyboard: false,
+            icon: L.divIcon({ className: 'land-name' + (c.state ? ' state' : ''), html: `<span>${esc(c.name)}</span>`, iconSize: [0, 0] }),
+          });
+        }
+        c.marker.addTo(nameLayer);
+        c.marker.getElement().style.fontSize = font + 'px';
+      }
+    }
+    for (const c of NAMES) if (c.marker && !keep.has(c)) nameLayer.removeLayer(c.marker);
+  }
   const gameLayer = L.layerGroup().addTo(map);
 
   // Bakgrundskarta med vägar: OpenFreeMap (gratis vektorkarta utan API-nyckel) där alla
@@ -186,19 +268,24 @@
     return baseLoading;
   }
 
+  const tilesWanted = () => (settings.tiles || labels) && baseReady;
+  const settingsTilesVisible = () => tilesWanted() && (!isWorld() || map.getZoom() >= WORLD_TILE_ZOOM);
   function styleMap() {
     const { others, focus } = mapLayers[region];
     const world = isWorld();
-    const wanted = settings.tiles || labels;
     const zoom = map.getZoom();
-    const tiles = wanted && baseReady && (!world || zoom >= WORLD_TILE_ZOOM);
+    const tiles = settingsTilesVisible();
     const detail = tiles && (labels ? zoom >= 8 : zoom >= REGIONS[region].detail);
     if (baseLayer && map.hasLayer(baseLayer)) baseLayer.getContainer().style.visibility = world && !tiles ? 'hidden' : '';
-    if (others.setStyle) others.setStyle({ color: '#cbc4b4', weight: 1, opacity: detail ? 0 : 1, fillColor: '#e2ddd0', fillOpacity: detail || labels ? 0 : tiles ? 0.55 : 1 });
+    drawNames();
     if (world) {
-      focus.setStyle({ color: '#a89e88', weight: tiles ? 1 : 0.7, opacity: detail ? 0 : 1, fillColor: '#f6f1e4', fillOpacity: tiles ? 0 : 1 });
+      const fillOpacity = detail || (tiles && labels) ? 0 : tiles ? 0.45 : 1;
+      for (const c of countries) c.setStyle({ color: '#8d8067', weight: zoom < 2 ? 0.6 : 1, opacity: detail ? 0 : 1, fillColor: c.options.tint, fillOpacity });
+      stateLines.setStyle({ opacity: detail || zoom < 2.5 ? 0 : 1 });
+      stateLines.bringToFront();
       return;
     }
+    others.setStyle({ color: '#b9b09c', weight: 1, opacity: detail ? 0 : 1, fillColor: '#e2ddd0', fillOpacity: detail || labels ? 0 : tiles ? 0.55 : 1 });
     focus.setStyle(tiles
       ? { color: '#c8102e', weight: region === 'skane' ? 2 : 1.2, opacity: detail ? 0 : 1, fillOpacity: 0 }
       : { color: '#8f8571', weight: region === 'skane' ? 1.5 : 1, opacity: 1, fillColor: '#f6f1e4', fillOpacity: 1 });
@@ -838,7 +925,7 @@
   async function renderQr() {
     const code = net.code;
     try {
-      await (qrLoading = qrLoading || loadScript('vendor/qrcode.js?v=7'));
+      await (qrLoading = qrLoading || loadScript('vendor/qrcode.js?v=8'));
     } catch { qrLoading = null; return; }
     if (!net || net.code !== code) return;
     const qr = qrcode(0, 'M');
@@ -1930,7 +2017,7 @@
   let placesLoading = null;
   const plain = (t) => t.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
   function loadPlaces() {
-    placesLoading = placesLoading || loadScript('data-platser.js?v=7').then(() => {
+    placesLoading = placesLoading || loadScript('data-platser.js?v=8').then(() => {
       let country = (cc) => cc;
       try { const names = new Intl.DisplayNames(['sv'], { type: 'region' }); country = (cc) => names.of(cc); } catch { /* visar landskoden */ }
       places = PLATSER.split('\n').map((line) => {
